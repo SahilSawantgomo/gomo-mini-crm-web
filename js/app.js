@@ -22,7 +22,8 @@
   const keep = () => { if (!sandbox) try { sessionStorage.setItem("crm_boot", JSON.stringify({ me, db })); } catch {} };
   const admin = me.role === "admin";
   const canEdit = admin || me.can_edit, canEmail = admin || me.can_email;
-  const state = { q: "", list: "", record: "", picked: new Set(), draft: { list_id: "", subject: "", body: "" }, note: { kind: "note", text: "" }, imp: null };
+  const state = { q: "", list: "", record: "", picked: new Set(), draft: { list_id: "", subject: "", body: "" }, note: { kind: "note", text: "" }, imp: null,
+    company: "", formId: "", filter: { status: "", owner: "", tag: "", source: "", sort: "new" }, dealOwner: "", taskView: "open" };
 
   const icons = {
     home: '<path d="M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10"/>',
@@ -31,11 +32,11 @@
     settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
   };
   const menu = {
-    crm: ["CRM", { leads: "Leads", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks" }],
-    marketing: ["Marketing", { forms: "Website forms", email: "Send email", templates: "Templates" }],
+    crm: ["CRM", { leads: "Leads", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", reports: "Reports" }],
+    marketing: ["Marketing", { connect: "Website connection", forms: "Website forms", email: "Send email", templates: "Templates" }],
     settings: ["Settings", admin ? { profile: "My profile", gmail: "Gmail connection", users: "Users & access", activity: "Activity log" } : { profile: "My profile", gmail: "Gmail connection" }],
   };
-  const titles = Object.assign({ home: "Home", record: "Contact" }, ...Object.values(menu).map(([, pages]) => pages));
+  const titles = Object.assign({ home: "Home", record: "Contact", company: "Company" }, ...Object.values(menu).map(([, pages]) => pages));
   const page = () => (titles[location.hash.slice(1)] ? location.hash.slice(1) : "home");
 
   /* ---------- small builders ---------- */
@@ -61,6 +62,60 @@
   const fieldNames = { first_name: "First name", last_name: "Last name", company: "Company", phone: "Phone", message: "Message" };
   const siteUrl = () => new URL(".", location.href).href;
 
+  const team = () => db.team || [];
+  const person = (email) => team().find((p) => p.email === email)?.full_name || email || "";
+  // Keeps an older typed owner selectable, so editing a record never drops it.
+  const ownerSelect = (label, value) => select(label, "owner", [...team().map((p) => [p.email, p.full_name]), ...(value && !team().some((p) => p.email === value) ? [[value, value]] : [])], value, "Nobody");
+  // Amounts in different currencies are never added together.
+  const money = (deals) => {
+    const by = {};
+    deals.forEach((d) => (by[d.currency || "SEK"] = (by[d.currency || "SEK"] || 0) + d.value));
+    return Object.entries(by).map(([c, v]) => `${v.toLocaleString()} ${c}`).join(" + ") || "0";
+  };
+  const tagsOf = (c) => String(c.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
+  const today = () => new Date().toISOString().slice(0, 10);
+  const open_ = (d) => !["Won", "Lost"].includes(d.stage);
+  const unique = (list) => [...new Set(list.filter(Boolean))].sort();
+  const views = () => { try { return JSON.parse(localStorage.getItem(`crm_views_${me.id}`)) || []; } catch { return []; } };
+  const saveViews = (list) => { try { localStorage.setItem(`crm_views_${me.id}`, JSON.stringify(list)); } catch {} };
+  function filtered() {
+    const f = state.filter;
+    const rows = db.contacts.filter((c) => (!f.status || c.status === f.status) && (!f.owner || c.owner === f.owner) && (!f.tag || tagsOf(c).includes(f.tag)) && (!f.source || c.source === f.source));
+    if (f.sort === "name") return [...rows].sort((a, b) => name(a).localeCompare(name(b)));
+    if (f.sort === "company") return [...rows].sort((a, b) => String(a.company).localeCompare(String(b.company)));
+    return [...rows].reverse();
+  }
+  const filterBar = () => {
+    const f = state.filter, pick = (key, items, blank) => `<select data-filter="${key}" aria-label="${blank || "Sort"}">${options(items, f[key], blank)}</select>`;
+    return `<div class="card bar filters">${pick("status", db.statuses, "Any status")}${pick("owner", team().map((p) => [p.email, p.full_name]), "Any owner")}${pick("tag", unique(db.contacts.flatMap(tagsOf)), "Any tag")}${pick("source", unique(db.contacts.map((c) => c.source)), "Any source")}${pick("sort", [["new", "Newest first"], ["name", "Name A to Z"], ["company", "Company A to Z"]])}
+      ${btn("Save view", "saveView", "", "ghost sm")}${views().map((v, i) => `<span class="chips">${btn(esc(v.name), "view", i, "ghost sm")}${btn("×", "dropView", i, "ghost sm")}</span>`).join("")}${f.status || f.owner || f.tag || f.source ? btn("Clear filters", "clearFilter", "", "link") : ""}</div>`;
+  };
+  // Possible duplicates: the same full name at the same company, or the same phone number.
+  const digits = (p) => String(p || "").replace(/\D/g, "");
+  const alike = (a, b) => {
+    const full = (c) => `${c.first_name || ""} ${c.last_name || ""}`.trim().toLowerCase();
+    return (full(a).includes(" ") && full(a) === full(b) && String(a.company || "").toLowerCase() === String(b.company || "").toLowerCase()) || (digits(a.phone).length > 6 && digits(a.phone) === digits(b.phone));
+  };
+  const duplicates = () => db.contacts.flatMap((a, i) => db.contacts.slice(i + 1).filter((b) => alike(a, b)).map((b) => [a, b]));
+  function download(file, text, type) {
+    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob([text], { type })), download: file });
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+  // Cells that start like a formula are quoted, so opening the file in a spreadsheet runs nothing.
+  const csv = (head, rows) => "\ufeff" + [head, ...rows].map((r) => r.map((v) => `"${String(v ?? "").replace(/^([=+\-@\t\r])/, "'$1").replace(/"/g, '""')}"`).join(",")).join("\r\n");
+  const calendarLink = (t) => {
+    const day = (d) => d.toISOString().slice(0, 10).replace(/-/g, ""), from = new Date(`${t.due}T12:00:00Z`);
+    return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(t.title)}&dates=${day(from)}/${day(new Date(from.getTime() + 86400000))}`;
+  };
+  const codeBlock = (label, code) => `<label>${label}<textarea readonly rows="${code.length > 120 ? 3 : 2}">${esc(code)}</textarea></label><div>${btn("Copy", "copy", "", "ghost sm")}</div>`;
+  const siteCodes = (id) => {
+    const link = `${siteUrl()}form.html#f=${id}`;
+    return codeBlock("Link to share", link) + codeBlock("Show the form inside any web page", `<iframe src="${link}" width="100%" height="640" style="border:0" title="Contact form"></iframe>`)
+      + codeBlock("Or connect a form you already have (add data-crm to it)", `<script src="${siteUrl()}js/capture.js" data-api="${window.CRM_CONFIG.api}" data-form="${id}"><\/script>`)
+      + '<span class="mut">For your own form, name the fields email, first_name, last_name, company, phone and message, and include a checkbox named consent. Enquiries are only sent when it is ticked.</span>';
+  };
+
   /* ---------- saving without waiting ---------- */
   // The screen changes at once. Saves then go to the server one after another, in the order they were made.
   let pending = 0, chain = Promise.resolve();
@@ -79,7 +134,7 @@
     saveTemplate: (i) => upsert(db.templates, i, {}),
     saveForm: (i) => upsert(db.forms, { ...i, fields: i.fields.join(",") }, { active: true }),
     saveNote: (i) => db.notes.unshift({ ...i, id: i.new_id, by: me.email, at: now() }),
-    saveProfile: (i) => { me.full_name = i.full_name; },
+    saveProfile: (i) => { Object.assign(me, i); who(); },
     addToList: (i) => i.contact_ids.forEach((id) => db.members.some((m) => m.list_id === i.list_id && m.contact_id === id) || db.members.push({ list_id: i.list_id, contact_id: id })),
     removeFromList: (i) => drop("members", (m) => m.list_id === i.list_id && m.contact_id === i.contact_id),
     deleteList: (i) => { drop("members", (m) => m.list_id === i.id); drop("lists", (r) => r.id === i.id); },
@@ -127,7 +182,8 @@
     home: () => btn("Take the tour", "tour", "", "ghost") + (canEdit ? btn("Create contact", "contact") + btn("Create deal", "deal") : ""),
     leads: () => (canEdit ? btn("Website forms", "forms", "", "ghost") + btn("Create lead", "contact") : ""),
     forms: () => (canEdit ? btn("Create form", "form") : ""),
-    contacts: () => (canEdit ? btn("Import", "import", "", "ghost") + btn("Create contact", "contact") : ""),
+    contacts: () => (canEdit ? btn("Duplicates", "duplicates", "", "ghost") + btn("Import", "import", "", "ghost") + btn("Create contact", "contact") : ""),
+    connect: () => (canEdit ? btn("Create form", "form", "", "ghost") : ""),
     lists: () => (canEdit ? btn("Create list", "list") : ""),
     deals: () => (canEdit ? btn("Create deal", "deal") : ""),
     tasks: () => (canEdit ? btn("Create task", "task") : ""),
@@ -148,32 +204,81 @@
     const at = db.statuses.indexOf(c.status);
     const fact = (label, value) => `<div><div class="eye">${label}</div><div>${value || '<span class="mut">Not set</span>'}</div></div>`;
     const actions = (canEdit ? btn("Edit", "edit", c.id, "ghost") + btn(c.status === "Lead" ? "Convert to deal" : "New deal", c.status === "Lead" ? "convert" : "dealFor", c.id) + btn("Add task", "taskFor", c.id, "ghost") : "")
-      + (canEmail && !c.do_not_email ? btn("Email", "mailOne", c.id, "ghost") : "") + (admin ? btn("Export data", "export", c.id, "ghost") + btn("Erase", "erase", c.id, "ghost") : "");
+      + (canEmail && !c.do_not_email ? btn("Email", "mailOne", c.id, "ghost") : "") + (canEdit ? btn("Merge", "merge", c.id, "ghost") : "") + (admin ? btn("Export data", "export", c.id, "ghost") + btn("Erase", "erase", c.id, "ghost") : "");
     return `<div class="card highlight"><div class="who-row"><span class="avatar">${esc((c.first_name?.[0] || c.email[0]).toUpperCase())}${esc((c.last_name?.[0] || "").toUpperCase())}</span><div><h2>${esc(name(c))}</h2><span class="mut">${esc(c.company)}</span></div><div class="bar">${actions}</div></div>
-        <div class="facts">${fact("Email", esc(c.email) + (c.do_not_email ? ' <span class="pill no">opted out</span>' : ""))}${fact("Phone", esc(c.phone))}${fact("Source", esc(c.source))}${fact("Owner", esc(c.owner))}${fact("Added", when(c.created_at))}</div></div>
+        <div class="facts">${fact("Email", esc(c.email) + (c.do_not_email ? ' <span class="pill no">opted out</span>' : ""))}${fact("Phone", esc(c.phone))}${fact("Source", esc(c.source))}${fact("Owner", esc(person(c.owner)))}${fact("Tags", tagsOf(c).map((t) => `<span class="pill">${esc(t)}</span>`).join(" "))}${fact("Added", when(c.created_at))}</div></div>
       <div class="path" role="group" aria-label="Status">${db.statuses.map((s, i) => `<button type="button" data-act="status" data-id="${esc(s)}" class="${s === c.status ? "now" : i < at && c.status !== "Not interested" ? "past" : ""}"${canEdit ? "" : " disabled"}>${s}</button>`).join("")}</div>
       <div class="split"><div class="card"><h2>Activity</h2>
         ${canEdit ? `<form data-form="note"><div class="two">${select("Type", "kind", [["note", "Note"], ["call", "Call"], ["meeting", "Meeting"]], state.note.kind)}</div><label>What happened?<textarea name="text" rows="3" maxlength="2000" required>${esc(state.note.text)}</textarea></label><div><button class="btn sm">Log activity</button></div></form>` : ""}
         <ul class="timeline">${timeline.map((n) => `<li class="${esc(n.kind)}"><b>${kinds[n.kind] || "Note"}</b> <span class="mut">${stamp(n)}</span><div>${esc(n.text)}</div></li>`).join("") || '<li class="mut">Nothing logged yet.</li>'}</ul></div>
-        <div class="side"><div class="card"><h2>Deals (${deals.length})</h2>${deals.map((d) => `<div class="line">${btn(esc(d.title), "deal", d.id, "link")}<span class="mut">${d.stage} · ${d.value.toLocaleString()}</span></div>`).join("") || '<p class="mut">None</p>'}</div>
+        <div class="side"><div class="card"><h2>Deals (${deals.length})</h2>${deals.map((d) => `<div class="line">${btn(esc(d.title), "deal", d.id, "link")}<span class="mut">${d.stage} · ${money([d])}</span></div>`).join("") || '<p class="mut">None</p>'}</div>
         <div class="card"><h2>Tasks (${tasks.length})</h2>${tasks.map((t) => `<div class="line"><span><input type="checkbox" data-task="${t.id}" aria-label="Done"${t.done ? " checked" : ""}${canEdit ? "" : " disabled"}> ${esc(t.title)}</span><span class="mut">${esc(t.due)}</span></div>`).join("") || '<p class="mut">None</p>'}</div>
         <div class="card"><h2>Lists</h2><p>${mine(db.members).map((m) => `<span class="pill">${esc(db.lists.find((l) => l.id === m.list_id)?.name)}</span>`).join(" ") || '<span class="mut">None</span>'}</p></div></div></div>`;
   }
+  const readable = (detail) => String(detail).replace(/(contact|deal) ([0-9a-f-]{36})/g, (all, kind, id) => {
+    const r = (kind === "contact" ? db.contacts : db.deals).find((x) => x.id === id);
+    return r ? `${kind} ${kind === "contact" ? name(r) : r.title}` : `${kind} (deleted)`;
+  });
+  const face = (p, size = "") => (/^data:image\/jpeg;base64,/.test(p.photo || "") ? `<img class="avatar ${size}" src="${esc(p.photo)}" alt="">` : `<span class="avatar ${size}">${esc(p.full_name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase())}</span>`);
+  const who = () => { $("who").innerHTML = `${face(me, "small")}<span>${esc(me.full_name)} · ${me.role}</span>`; $("who").title = "My profile"; };
   const pages = {
     record,
+    company: () => {
+      const people = db.contacts.filter((c) => c.company === state.company), ids = people.map((c) => c.id);
+      if (!people.length) return '<div class="card empty"><h3>Company not found</h3><a href="#companies">Back to companies</a></div>';
+      const deals = db.deals.filter((d) => ids.includes(d.contact_id)), tasks = db.tasks.filter((t) => ids.includes(t.contact_id) && !t.done);
+      const history = db.notes.filter((n) => ids.includes(n.contact_id)).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 20);
+      return `<div class="card highlight"><h2>${esc(state.company)}</h2><div class="facts"><div><div class="eye">People</div>${people.length}</div><div><div class="eye">Open deals</div>${money(deals.filter(open_))}</div><div><div class="eye">Won</div>${money(deals.filter((d) => d.stage === "Won"))}</div></div></div>
+        <div class="split"><div>${table(["Name", "Email", "Company", "Phone", "Status"], contactRows(people), "")}<div class="card"><h2>Activity</h2><ul class="timeline">${history.map((n) => `<li class="${esc(n.kind)}"><b>${esc(name(contact(n.contact_id)))}</b> <span class="mut">${stamp(n)}</span><div>${esc(n.text)}</div></li>`).join("") || '<li class="mut">Nothing logged yet.</li>'}</ul></div></div>
+        <div class="side"><div class="card"><h2>Deals (${deals.length})</h2>${deals.map((d) => `<div class="line">${btn(esc(d.title), "deal", d.id, "link")}<span class="mut">${d.stage} · ${money([d])}</span></div>`).join("") || '<p class="mut">None</p>'}</div>
+        <div class="card"><h2>Open tasks (${tasks.length})</h2>${tasks.map((t) => `<div class="line"><span>${esc(t.title)}</span><span class="mut">${esc(t.due)}</span></div>`).join("") || '<p class="mut">None</p>'}</div></div></div>`;
+    },
+    connect: () => {
+      const live = db.forms.filter((f) => f.active);
+      if (!live.some((f) => f.id === state.formId)) state.formId = live[0]?.id || "";
+      const id = state.formId, last = db.notes.find((n) => n.ref === id);
+      const choose = id
+        ? `<label>Which form?<select id="connectForm">${options(live.map((f) => [f.id, f.name]), id)}</select></label><p class="mut">${last ? `Last enquiry received ${when(last.at)}` : "No enquiry received through this form yet."}</p><a class="ghost" href="${siteUrl()}form.html#f=${id}" target="_blank" rel="noopener">Open and test the form</a>`
+        : `<p>${canEdit ? "First create a form. It decides which questions your website asks." : "Ask someone with edit access to create a form first."}</p>${canEdit ? btn("Create form", "form") : ""}`;
+      return `<div class="card highlight"><h2>1. Choose a form</h2>${choose}</div>
+        <div class="card"><h2>2. WordPress</h2><ol class="steps"><li><a class="btn sm" href="downloads/gomo-crm-connector.zip" download>Download the WordPress plugin</a></li><li>In your website's WordPress dashboard (your address followed by <b>/wp-admin</b>), open <b>Plugins</b>, then <b>Add New</b>, then <b>Upload Plugin</b>.</li><li>Choose the downloaded zip, click <b>Install Now</b>, then <b>Activate</b>.</li><li>Edit a page, add a <b>Shortcode</b> block, paste the code below and publish.</li></ol>
+        ${id ? codeBlock("Shortcode", `[gomo_crm_form id="${id}"]`) + `<p class="mut">Already using Contact Form 7? Add <b>[acceptance consent] I agree to be contacted. [/acceptance]</b> to that form, then in WordPress open Settings, GO MO CRM and enter this form id:</p>${codeBlock("Form id", id)}` : '<p class="mut">The shortcode appears once you have a form.</p>'}</div>
+        <div class="card"><h2>3. Any other website</h2>${id ? siteCodes(id) : '<p class="mut">The code appears once you have a form.</p>'}</div>`;
+    },
+    reports: () => {
+      const won = db.deals.filter((d) => d.stage === "Won"), lost = db.deals.filter((d) => d.stage === "Lost");
+      const count = (rows, key) => { const m = {}; rows.forEach((r) => (m[key(r)] = (m[key(r)] || 0) + 1)); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
+      const bars = (title, items, empty) => { const max = Math.max(1, ...items.map(([, n]) => n)); return `<div class="card"><h2>${title}</h2>${items.map(([label, n]) => `<div class="row"><span>${esc(label)}</span><span><div class="fill" style="width:${(n / max) * 100}%"></div></span><span>${n}</span></div>`).join("") || `<p class="mut">${empty}</p>`}</div>`; };
+      const month = (iso) => String(iso).slice(0, 7);
+      const months = (rows, key) => count(rows.filter((r) => r[key]), (r) => month(r[key])).sort((a, b) => a[0].localeCompare(b[0])).slice(-6);
+      return `<div class="grid"><div class="card kpi"><div class="eye">Win rate</div><b>${won.length + lost.length ? `${Math.round((won.length / (won.length + lost.length)) * 100)}%` : "n/a"}</b><span class="mut">${won.length} won, ${lost.length} lost</span></div><div class="card kpi"><div class="eye">Open pipeline</div><b class="small">${money(db.deals.filter(open_))}</b></div><div class="card kpi"><div class="eye">Won</div><b class="small">${money(won)}</b></div></div>
+        ${table(["Stage", "Deals", "Value"], db.stages.map((s) => { const rows = db.deals.filter((d) => d.stage === s); return `<tr><td>${s}</td><td>${rows.length}</td><td>${money(rows)}</td></tr>`; }), "")}
+        <div class="grid wide">${bars("Leads by source", count(db.contacts, (c) => c.source || "Added by hand"), "No contacts yet.")}${bars("Why deals were lost", count(lost, (d) => d.lost_reason || "No reason given"), "Nothing lost yet.")}
+        ${bars("Deals by owner", count(db.deals, (d) => person(d.owner) || "Nobody"), "No deals yet.")}${bars("Open tasks by person", count(db.tasks.filter((t) => !t.done), (t) => person(t.owner) || "Nobody"), "No open tasks.")}
+        ${bars("Contacts added by month", months(db.contacts, "created_at"), "No contacts yet.")}${bars("Emails sent by month", months(db.emails, "sent_at"), "Nothing sent yet.")}</div>
+        <div class="card"><h2>Download</h2><div class="bar">${btn("Contacts (CSV)", "csvContacts", "", "ghost")}${btn("Deals (CSV)", "csvDeals", "", "ghost")}${admin ? btn("Full backup (JSON)", "backup", "", "ghost") : ""}</div>${admin ? '<p class="mut">To go back to an earlier state, open the database Google Sheet and choose File, then Version history.</p>' : ""}</div>`;
+    },
     leads: () => table(["Name", "Email", "Company", "Source", "Received", ""], db.contacts.filter((c) => c.status === "Lead" && found(name(c), c.email, c.company, c.source)).reverse().map((c) => `<tr><td>${btn(esc(name(c)), "open", c.id, "link")}</td><td>${esc(c.email)}</td><td>${esc(c.company)}</td><td>${esc(c.source)}</td><td>${when(c.created_at)}</td><td>${canEdit ? btn("Convert", "convert", c.id, "btn sm") : ""}</td></tr>`),
       `<h3>No leads yet</h3><span class="mut">Add a form to your website and new enquiries appear here.</span>${canEdit ? btn("Set up a website form", "forms") : ""}`),
     forms: () => table(["Form", "Adds to list", "Received", "Status", ""], db.forms.filter((f) => found(f.name)).map((f) => `<tr><td>${btn(esc(f.name), "form", f.id, "link")}</td><td>${esc(db.lists.find((l) => l.id === f.list_id)?.name)}</td><td>${db.notes.filter((n) => n.ref === f.id).length}</td><td><span class="pill ${f.active ? "good" : "no"}">${f.active ? "Live" : "Off"}</span></td><td>${btn("Get code", "code", f.id, "btn sm")} ${canEdit ? btn("Delete", "delForm", f.id, "ghost sm") : ""}</td></tr>`),
       `<h3>No website forms yet</h3><span class="mut">Create a form, paste its code on your website, and every enquiry arrives here as a lead.</span>${canEdit ? btn("Create form", "form") : ""}`),
-    profile: () => `<form class="card" data-form="profile">${input("Your name", "full_name", me.full_name, 'required maxlength="80"')}<span class="mut">Shown on the emails you send and in the assistant's greeting.</span><div><button class="btn">Save</button></div></form>`,
+    profile: () => `<form class="card highlight" data-form="profile">
+        <div class="who-row">${face(me, "big")}<div><h2>${esc(me.full_name)}</h2><span class="mut">${esc([me.job_title, me.department].filter(Boolean).join(" · ") || "Add your job title")}</span><div class="mut">${esc(me.email)} · ${me.role}</div></div>
+        <div class="bar">${btn("Upload photo", "photo", "", "ghost")}${me.photo ? btn("Remove photo", "noPhoto", "", "ghost") : ""}</div></div>
+        <div class="two">${input("Full name", "full_name", me.full_name, 'required maxlength="80"')}${input("Job title", "job_title", me.job_title, 'maxlength="80"')}${input("Department", "department", me.department, 'maxlength="80"')}${input("Phone", "phone", me.phone, 'maxlength="40"')}${input("Location", "location", me.location, 'maxlength="80"')}${input("LinkedIn", "linkedin", me.linkedin, 'maxlength="200" placeholder="https://www.linkedin.com/in/..."')}</div>
+        <label>About me<textarea name="bio" rows="3" maxlength="600">${esc(me.bio)}</textarea></label>
+        <label>Email signature (added to the emails you send)<textarea name="signature" rows="4" maxlength="500">${esc(me.signature)}</textarea></label>
+        <label class="check"><input type="checkbox" name="alerts_leads"${me.alerts_leads ? " checked" : ""}> Email me when a website lead arrives</label><label class="check"><input type="checkbox" name="alerts_tasks"${me.alerts_tasks ? " checked" : ""}> Email me each morning about my due tasks</label>
+        <div><button class="btn">Save profile</button></div></form><p></p>
+      <form class="card" data-form="password"><h2>Change password</h2><div class="two">${input("Current password", "current", "", 'type="password" autocomplete="current-password" required')}${input("New password (12+, upper, lower, number)", "password", "", 'type="password" autocomplete="new-password" minlength="12" required')}</div><div><button class="ghost">Change password</button></div></form>`,
     contacts: () => (state.picked.size ? `<div class="card bar"><b>${state.picked.size} selected</b><select id="bulkList">${options(listChoices(), "", "Choose a list")}</select>${btn("Add to list", "bulk", "", "btn sm")}</div>` : "") +
-      table(["Name", "Email", "Company", "Phone", "Status"], contactRows(db.contacts), `<h3>No contacts yet</h3><span class="mut">Import a sheet or create your first contact.</span>${canEdit ? btn("Import contacts", "import") : ""}`),
+      filterBar() + table(["Name", "Email", "Company", "Phone", "Status"], contactRows(filtered()), db.contacts.length ? "<h3>No contact matches these filters</h3>" : `<h3>No contacts yet</h3><span class="mut">Import a sheet or create your first contact.</span>${canEdit ? btn("Import contacts", "import") : ""}`),
     companies: () => {
       const by = {};
       db.contacts.forEach((c) => c.company && (by[c.company] ||= []).push(c));
       return table(["Company", "Contacts", "Open deals"], Object.keys(by).sort().filter((n) => found(n)).map((n) => {
         const ids = by[n].map((c) => c.id);
-        return `<tr><td><b>${esc(n)}</b></td><td>${by[n].map((c) => btn(esc(name(c)), "open", c.id, "link")).join(", ")}</td><td>${db.deals.filter((d) => ids.includes(d.contact_id) && !["Won", "Lost"].includes(d.stage)).length}</td></tr>`;
+        return `<tr><td>${btn(`<b>${esc(n)}</b>`, "openCompany", n, "link")}</td><td>${by[n].map((c) => btn(esc(name(c)), "open", c.id, "link")).join(", ")}</td><td>${db.deals.filter((d) => ids.includes(d.contact_id) && !["Won", "Lost"].includes(d.stage)).length}</td></tr>`;
       }), "<h3>No companies yet</h3><span class=\"mut\">Companies appear from the company field of your contacts.</span>");
     },
     lists: () => {
@@ -182,28 +287,39 @@
         table(["Name", "Email", "Company", "Phone", "Status", ""], contactRows(members(open.id), open.id), "<h3>This list is empty</h3><span class=\"mut\">Select contacts on the Contacts page and add them here.</span>");
       return table(["List", "Contacts", "Created"], db.lists.filter((l) => found(l.name)).map((l) => `<tr><td>${btn(esc(l.name), "openList", l.id, "link")}</td><td>${members(l.id).length}</td><td>${when(l.created_at)}</td></tr>`), "<h3>No lists yet</h3><span class=\"mut\">Create a list, or name one while importing.</span>");
     },
-    deals: () => `<div class="board">${db.stages.map((s) => {
-      const list = db.deals.filter((d) => d.stage === s && found(d.title, name(contact(d.contact_id))));
-      return `<div class="col" data-stage="${s}"><div class="eye">${s} · ${list.length} · ${list.reduce((t, d) => t + d.value, 0).toLocaleString()}</div>${list.map((d) => `<button class="deal" draggable="${canEdit}" data-act="deal" data-id="${d.id}"><b>${esc(d.title)}</b><div class="mut">${esc(name(contact(d.contact_id)))}</div><span class="pill">${d.value.toLocaleString()}</span></button>`).join("")}</div>`;
+    deals: () => `<div class="bar filters"><select id="dealOwner" aria-label="Owner">${options(team().map((p) => [p.email, p.full_name]), state.dealOwner, "Everyone's deals")}</select></div><div class="board">${db.stages.map((s) => {
+      const list = db.deals.filter((d) => d.stage === s && (!state.dealOwner || d.owner === state.dealOwner) && found(d.title, name(contact(d.contact_id))));
+      return `<div class="col" data-stage="${s}"><div class="eye">${s} · ${list.length} · ${money(list)}</div>${list.map((d) => `<button class="deal" draggable="${canEdit}" data-act="deal" data-id="${d.id}"><b>${esc(d.title)}</b><div class="mut">${esc(name(contact(d.contact_id)))}${d.owner ? ` · ${esc(person(d.owner))}` : ""}</div><span class="pill">${money([d])}</span></button>`).join("")}</div>`;
     }).join("")}</div>`,
-    tasks: () => table(["Done", "Task", "Contact", "Due", ""], db.tasks.filter((t) => found(t.title)).sort((a, b) => a.done - b.done || String(a.due || "9").localeCompare(String(b.due || "9"))).map((t) => `<tr>
-      <td><input type="checkbox" data-task="${t.id}" aria-label="Done"${t.done ? " checked" : ""}${canEdit ? "" : " disabled"}></td><td>${esc(t.title)}</td><td>${esc(name(contact(t.contact_id)))}</td>
-      <td${!t.done && t.due && t.due < new Date().toISOString().slice(0, 10) ? ' class="warn"' : ""}>${esc(t.due)}</td><td>${canEdit ? btn("Delete", "delTask", t.id, "ghost sm") : ""}</td></tr>`), "<h3>No tasks</h3><span class=\"mut\">Add follow-ups so nothing is missed.</span>"),
+    tasks: () => {
+      const view = state.taskView;
+      const rows = db.tasks.filter((t) => found(t.title) && (view === "all" || (view === "done" ? t.done : !t.done)) && (view !== "mine" || t.owner === me.email))
+        .sort((a, b) => a.done - b.done || String(a.due || "9").localeCompare(String(b.due || "9")) || (a.priority === "High" ? -1 : b.priority === "High" ? 1 : 0));
+      return `<div class="bar filters">${[["open", "Open"], ["mine", "My tasks"], ["done", "Done"], ["all", "All"]].map(([k, v]) => btn(v, "taskView", k, view === k ? "btn sm" : "ghost sm")).join("")}</div>` +
+        table(["Done", "Task", "Type", "Priority", "Assigned to", "Contact", "Due", ""], rows.map((t) => `<tr>
+          <td><input type="checkbox" data-task="${t.id}" aria-label="Done"${t.done ? " checked" : ""}${canEdit ? "" : " disabled"}></td><td>${canEdit ? btn(esc(t.title), "editTask", t.id, "link") : esc(t.title)}</td><td>${esc(t.type || "To-do")}</td>
+          <td><span class="pill${t.priority === "High" ? " no" : ""}">${esc(t.priority || "Normal")}</span></td><td>${esc(person(t.owner))}</td><td>${esc(name(contact(t.contact_id)))}</td>
+          <td${!t.done && t.due && t.due < today() ? ' class="warn"' : ""}>${esc(t.due)}${t.due ? ` <a href="${calendarLink(t)}" target="_blank" rel="noopener" title="Add to Google Calendar">+ Calendar</a>` : ""}</td><td>${canEdit ? btn("Delete", "delTask", t.id, "ghost sm") : ""}</td></tr>`), "<h3>No tasks here</h3><span class=\"mut\">Add follow-ups so nothing is missed.</span>");
+    },
     email: () => {
       if (!canEmail) return '<div class="card">You do not have email permission.</div>';
       const d = state.draft, list = d.list_id ? members(d.list_id) : [];
-      return `<form class="card" data-form="send"><div class="mut">Sends from <b>${esc(db.gmail)}</b> · ${db.quota} emails left today</div>
+      return `<form class="card" data-form="send"><div><a href="#templates">Browse ready-made templates</a></div><div class="mut">Sends from <b>${esc(db.gmail)}</b> · ${db.quota} emails left today</div>
         <div class="two">${select("Send to list", "list_id", listChoices(), d.list_id, "Choose a list")}${select("Start from a template", "template", db.templates.map((t) => [t.id, t.name]), "", "None")}</div>
         ${input("Subject", "subject", d.subject, 'maxlength="200" required')}
         <label>Message<textarea name="body" rows="9" maxlength="10000" required>${esc(d.body)}</textarea></label>
         <span class="mut">Use {first_name}, {last_name} or {company}. An unsubscribe link is added. Up to 50 per click; click again for the next 50.</span>
-        <div class="bar"><button class="ghost" name="test" value="1">Send test to me</button><button class="btn">Send to ${list.filter((c) => !c.do_not_email).length} contacts</button></div></form>`;
+        <div class="bar"><button class="ghost" name="test" value="1">Send test to me</button><button class="btn">Send to ${list.filter((c) => !c.do_not_email).length} contacts</button></div>
+        <div class="bar"><label>Or send later<input type="datetime-local" name="at"></label><button class="ghost" name="schedule" value="1">Schedule</button></div><span class="mut">Scheduled emails go out within an hour of the time you pick, in batches of 50 per hour.</span></form>
+        ${(db.scheduled || []).length ? `<div class="card"><h2>Scheduled</h2>${db.scheduled.map((x) => `<div class="line"><span>${esc(x.subject)} · ${esc(db.lists.find((l) => l.id === x.list_id)?.name)}</span><span><span class="mut">${when(x.at)} · ${x.sent} sent</span> ${btn("Cancel", "cancelMail", x.id, "ghost sm")}</span></div>`).join("")}</div>` : ""}`;
     },
-    templates: () => table(["Template", "Subject", ""], db.templates.filter((t) => found(t.name, t.subject)).map((t) => `<tr><td>${btn(esc(t.name), "template", t.id, "link")}</td><td>${esc(t.subject)}</td><td>${canEmail ? btn("Delete", "delTemplate", t.id, "ghost sm") : ""}</td></tr>`), "<h3>No templates</h3><span class=\"mut\">Save emails you send often.</span>"),
+    templates: () => `<h2>My templates</h2>${table(["Template", "Subject", ""], db.templates.filter((t) => found(t.name, t.subject)).map((t) => `<tr><td>${btn(esc(t.name), "template", t.id, "link")}</td><td>${esc(t.subject)}</td><td>${canEmail ? btn("Delete", "delTemplate", t.id, "ghost sm") : ""}</td></tr>`), "<h3>No templates</h3><span class=\"mut\">Save emails you send often.</span>")}
+      <h2>Ready-made templates</h2><p class="mut">Click one to read it, then use it or save your own copy. Replace the words in [brackets] before sending.</p>
+      <div class="grid wide">${CRM_STARTERS.filter((t) => found(t.name, t.subject, t.group)).map((t) => `<button type="button" class="card starter" data-act="preview" data-id="${t.id}"><span class="pill">${t.group}</span><b>${esc(t.name)}</b><span class="mut">${esc(t.subject)}</span></button>`).join("")}</div>`,
     home: () => {
       const today = new Date().toISOString().slice(0, 10);
       const open = db.deals.filter((d) => !["Won", "Lost"].includes(d.stage)), won = db.deals.filter((d) => d.stage === "Won");
-      const sum = (list) => list.reduce((t, d) => t + d.value, 0).toLocaleString();
+      const sum = money;
       const count = (status) => db.contacts.filter((c) => c.status === status).length;
       const due = db.tasks.filter((t) => !t.done).sort((a, b) => String(a.due || "9").localeCompare(String(b.due || "9")));
       const companies = new Set(db.contacts.map((c) => c.company).filter(Boolean)).size;
@@ -211,7 +327,7 @@
       const chart = (title, items) => { const max = Math.max(1, ...items.map(([, n]) => n)); return `<div class="card"><h2>${title}</h2>${items.map(([label, n]) => `<div class="row"><span>${label}</span><span>${n ? `<div class="fill" style="width:${(n / max) * 100}%"></div>` : ""}</span><span>${n}</span></div>`).join("")}</div>`; };
       const block = (title, rows, empty) => `<div class="card"><h2>${title}</h2>${rows.join("") || `<p class="mut">${empty}</p>`}</div>`;
       const line = (left, right) => `<div class="line"><span>${left}</span><span class="mut">${right}</span></div>`;
-      return `<h2>${esc(greeting())}</h2><p class="mut">Here is everything in your CRM today.</p>
+      return `<h2>${esc(greeting())}</h2><p class="mut">Here is everything in your CRM today.</p>${db.requests?.length ? `<div class="card bar"><b>${db.requests.length} person(s) asked for access</b><a class="btn sm" href="#users">Review</a></div>` : ""}
         <div class="grid">${kpi("Contacts", db.contacts.length, `${companies} companies`, "contacts")}${kpi("Leads", count("Lead"), `${count("Customer")} customers`, "leads")}${kpi("Open deals", open.length, `value ${sum(open)}`, "deals")}${kpi("Won deals", won.length, `value ${sum(won)}`, "deals")}${kpi("Lists", db.lists.length, "for email", "lists")}${kpi("Emails sent", db.emails.length, `${db.quota} left today`, "email")}${kpi("Tasks due", due.filter((t) => t.due && t.due <= today).length, `${due.length} open in total`, "tasks")}</div>
         <div class="grid wide">${chart("Deals by stage", db.stages.map((s) => [s, db.deals.filter((d) => d.stage === s).length]))}${chart("Contacts by status", db.statuses.map((s) => [s, count(s)]))}
         ${block("Next tasks", due.slice(0, 5).map((t) => line(esc(t.title), esc(t.due || "no date"))), "No open tasks.")}
@@ -219,11 +335,11 @@
         ${block("Recent emails", db.emails.slice(0, 5).map((m) => line(esc(m.subject), esc(name(contact(m.contact_id))))), "Nothing sent yet.")}</div>`;
     },
     gmail: () => `<div class="card"><span class="pill good">Connected</span><h3>${esc(db.gmail)}</h3><p>All CRM emails are sent from this Gmail account. Replies go to the person who pressed Send.</p><p class="mut">${db.quota} emails left today. The CRM can send email only; it cannot read your inbox.</p>${canEmail ? btn("Send me a test email", "testMail") : ""}</div>`,
-    users: () => `<form class="card" data-form="invite"><div class="eye">Invite someone</div><div class="two">${input("Name", "full_name", "", "required")}${input("Email", "email", "", 'type="email" required')}${select("Role", "role", [["user", "User"], ["admin", "Admin"]], "user")}</div><label class="check"><input type="checkbox" name="can_edit"> Can add and edit</label><label class="check"><input type="checkbox" name="can_email"> Can send email</label><button class="btn">Send invitation</button></form><p></p>` +
+    users: () => (db.requests?.length ? `<div class="card highlight"><h2>Access requests (${db.requests.length})</h2>${db.requests.map((r) => `<div class="line"><span>${esc(r.full_name)} · ${esc(r.email)}</span><span>${btn("Approve", "approve", r.id, "btn sm")} ${btn("Dismiss", "dismiss", r.id, "ghost sm")}</span></div>`).join("")}</div>` : "") + `<form class="card" data-form="invite"><div class="eye">Invite someone</div><div class="two">${input("Name", "full_name", "", "required")}${input("Email", "email", "", 'type="email" required')}${select("Role", "role", [["user", "User"], ["admin", "Admin"]], "user")}</div><label class="check"><input type="checkbox" name="can_edit"> Can add and edit</label><label class="check"><input type="checkbox" name="can_email"> Can send email</label><button class="btn">Send invitation</button></form><p></p>` +
       table(["Person", "Role", "Can edit", "Can email", "Active", ""], db.users.map((p) => (p.id === me.id ? `<tr><td>${esc(p.full_name)} (you)<div class="mut">${esc(p.email)}</div></td><td>${p.role}</td><td colspan="4" class="mut">Another admin can change your access</td></tr>` : `<tr><td>${esc(p.full_name)}<div class="mut">${esc(p.email)}</div></td>
         <td><select data-u="role">${options(["user", "admin"], p.role)}</select></td><td><input type="checkbox" data-u="can_edit"${p.can_edit ? " checked" : ""}></td><td><input type="checkbox" data-u="can_email"${p.can_email ? " checked" : ""}></td><td><input type="checkbox" data-u="active"${p.active ? " checked" : ""}></td>
         <td>${btn("Save", "saveUser", p.id, "btn sm")} ${btn("Remove", "delUser", p.id, "ghost sm")}</td></tr>`)), ""),
-    activity: () => table(["When", "Who", "What", "Detail"], db.log.filter((l) => found(l.actor_email, l.action, l.detail)).map((l) => `<tr><td>${when(l.at)}</td><td>${esc(l.actor_email)}</td><td>${esc(l.action)}</td><td>${esc(l.detail)}</td></tr>`), "<h3>Nothing yet</h3>"),
+    activity: () => table(["When", "Who", "What", "Detail"], db.log.filter((l) => found(l.actor_email, l.action, l.detail)).map((l) => `<tr><td>${when(l.at)}</td><td>${esc(l.actor_email)}</td><td>${esc(l.action)}</td><td>${esc(readable(l.detail))}</td></tr>`), "<h3>Nothing yet</h3>"),
   };
 
   /* ---------- pop-up forms ---------- */
@@ -242,24 +358,23 @@
         ${input("Message shown after sending", "thanks", f.thanks, 'maxlength="200"')}<label class="check"><input type="checkbox" name="active"${f.active ? " checked" : ""}> Form is live</label>`, "saveForm", id);
     },
     code: (id) => {
-      const link = `${siteUrl()}form.html#f=${id}`;
-      const codes = [["Link to share", link], ["Show the form inside a web page (WordPress: Custom HTML block)", `<iframe src="${link}" width="100%" height="640" style="border:0" title="Contact form"></iframe>`],
-        ["Or connect a form you already have (add data-crm to it)", `<script src="${siteUrl()}js/capture.js" data-api="${window.CRM_CONFIG.api}" data-form="${id}"></script>`]];
       $("modal").hidden = false;
-      $("modal").innerHTML = `<div><h3>Connect to your website</h3>${codes.map(([label, code]) => `<label>${label}<textarea readonly rows="${code.length > 120 ? 3 : 2}">${esc(code)}</textarea></label><div>${btn("Copy", "copy", "", "ghost sm")}</div>`).join("")}
-        <span class="mut">For your own form, name the fields email, first_name, last_name, company, phone and message, and include a checkbox named consent. Enquiries are only sent when it is ticked.</span>
-        <div class="bar"><a class="btn" href="${link}" target="_blank" rel="noopener">Open the form</a>${btn("Close", "close", "", "ghost")}</div></div>`;
+      $("modal").innerHTML = `<div><h3>Connect to your website</h3>${siteCodes(id)}
+        <div class="bar">${btn("WordPress plugin and steps", "toConnect", id)}<a class="ghost" href="${siteUrl()}form.html#f=${id}" target="_blank" rel="noopener">Open the form</a>${btn("Close", "close", "", "ghost")}</div></div>`;
     },
     contact: (id) => {
       const c = contact(id) || { status: "Lead" };
-      popup(id ? "Edit contact" : "Create contact", `<div class="two">${input("Email", "email", c.email, 'type="email" required')}${input("First name", "first_name", c.first_name)}${input("Last name", "last_name", c.last_name)}${input("Company", "company", c.company)}${input("Phone", "phone", c.phone)}${select("Status", "status", db.statuses, c.status)}${input("Owner", "owner", c.owner)}</div>`, "saveContact", id);
+      popup(id ? "Edit contact" : "Create contact", `<div class="two">${input("Email", "email", c.email, 'type="email" required')}${input("First name", "first_name", c.first_name)}${input("Last name", "last_name", c.last_name)}${input("Company", "company", c.company)}${input("Phone", "phone", c.phone)}${select("Status", "status", db.statuses, c.status)}${ownerSelect("Owner", c.owner)}${input("Tags, separated by commas", "tags", c.tags, 'maxlength="300"')}</div>`, "saveContact", id);
     },
     list: (id) => popup(id ? "Rename list" : "Create list", input("List name", "name", db.lists.find((l) => l.id === id)?.name, 'required maxlength="80"'), "saveList", id),
     deal: (id, contactId = "", title = "") => {
-      const d = db.deals.find((x) => x.id === id) || { stage: "New", contact_id: contactId, value: 0, title };
-      popup(id ? "Edit deal" : "Create deal", `${input("Deal name", "title", d.title, "required")}<div class="two">${select("Contact", "contact_id", contactChoices(), d.contact_id, "No contact")}${select("Stage", "stage", db.stages, d.stage)}${input("Value", "value", d.value, 'type="number" min="0" step="0.01"')}${input("Close date", "close_date", d.close_date, 'type="date"')}${input("Owner", "owner", d.owner)}</div><label>Note<textarea name="note" rows="3">${esc(d.note)}</textarea></label>`, "saveDeal", id, id && canEdit ? btn("Delete deal", "delDeal", id, "ghost") : "");
+      const d = db.deals.find((x) => x.id === id) || { stage: "New", contact_id: contactId, value: 0, title, owner: me.email };
+      popup(id ? "Edit deal" : "Create deal", `${input("Deal name", "title", d.title, "required")}<div class="two">${select("Contact", "contact_id", contactChoices(), d.contact_id, "No contact")}${select("Stage", "stage", db.stages, d.stage)}${input("Value", "value", d.value, 'type="number" min="0" step="0.01"')}${select("Currency", "currency", db.currencies || ["SEK"], d.currency || "SEK")}${input("Close date", "close_date", d.close_date, 'type="date"')}${ownerSelect("Owner", d.owner)}${input("Lost reason (for lost deals)", "lost_reason", d.lost_reason, 'maxlength="200"')}</div><label>Note<textarea name="note" rows="3">${esc(d.note)}</textarea></label>`, "saveDeal", id, id && canEdit ? btn("Delete deal", "delDeal", id, "ghost") : "");
     },
-    task: (contactId = "") => popup("Create task", `${input("Task", "title", "", "required")}<div class="two">${input("Due date", "due", "", 'type="date"')}${select("Contact", "contact_id", contactChoices(), contactId, "No contact")}</div>`, "saveTask"),
+    task: (contactId = "", id = "") => {
+      const t = db.tasks.find((x) => x.id === id) || { contact_id: contactId, owner: me.email, priority: "Normal", type: "To-do" };
+      popup(id ? "Edit task" : "Create task", `${input("Task", "title", t.title, "required")}<div class="two">${input("Due date", "due", t.due, 'type="date"')}${select("Contact", "contact_id", contactChoices(), t.contact_id, "No contact")}${ownerSelect("Assigned to", t.owner)}${select("Priority", "priority", ["Normal", "High", "Low"], t.priority || "Normal")}${select("Type", "type", ["To-do", "Call", "Email", "Meeting"], t.type || "To-do")}</div>`, "saveTask", id);
+    },
     template: (id) => {
       const t = db.templates.find((x) => x.id === id) || {};
       popup(id ? "Edit template" : "Create template", `${input("Template name", "name", t.name, "required")}${input("Subject", "subject", t.subject, "required")}<label>Message<textarea name="body" rows="8" required>${esc(t.body)}</textarea></label><span class="mut">Use {first_name}, {last_name} or {company}.</span>`, "saveTemplate", id);
@@ -377,6 +492,16 @@
     const f = e.target, kind = f.dataset.form, id = f.dataset.id || "", button = e.submitter;
     const v = Object.fromEntries(new FormData(f));
     if (kind === "paste") return importMap(parse(v.text));
+    if (kind === "view") { saveViews([...views(), { name: v.name, filter: { ...state.filter } }].slice(-6)); close(); return render(); }
+    if (kind === "merge") {
+      if (v.remove_id && confirm("Merge these two contacts? This cannot be undone.") && await act(() => api("mergeContacts", { keep_id: id, remove_id: v.remove_id }), "Contacts merged")) close();
+      return;
+    }
+    // Warn before adding someone who looks like a contact you already have.
+    if (kind === "saveContact" && !id) {
+      const same = db.contacts.find((c) => alike(c, v));
+      if (same && !confirm(`This looks like ${name(same)} (${same.email}). Create a new contact anyway?`)) return;
+    }
     if (button) button.disabled = true;
     if (kind === "sheet") {
       try {
@@ -395,6 +520,14 @@
     } else if (kind === "send") {
       const test = button?.name === "test";
       const n = members(v.list_id).filter((c) => !c.do_not_email).length;
+      if (button?.name === "schedule") {
+        const at = v.at ? new Date(v.at) : null;
+        if (!v.list_id) toast("Choose a list first");
+        else if (!at || at <= new Date()) toast("Pick a time in the future");
+        else if (sandbox || confirm(`Schedule this email to ${n} contact(s) for ${when(at)}?`)) await act(() => api("scheduleSend", { list_id: v.list_id, subject: v.subject, body: v.body, at: at.toISOString() }), "Email scheduled");
+        button.disabled = false;
+        return;
+      }
       if (test) await act(() => api("send", { test: true, subject: v.subject, body: v.body }), "Test email sent to you");
       else if (!v.list_id) toast("Choose a list first");
       else if (sandbox || confirm(`Send this email to ${Math.min(n, 50)} contact(s) from ${db.gmail}?`)) await act(() => api("send", { list_id: v.list_id, subject: v.subject, body: v.body }), sent);
@@ -406,8 +539,11 @@
       await later("saveNote", { contact_id: state.record, kind: v.kind, text: v.text }, "Activity logged");
     } else if (kind === "profile") {
       document.activeElement?.blur();
-      await later("saveProfile", { full_name: v.full_name.trim() }, "Saved");
-      $("who").textContent = `${me.full_name} · ${me.role}`;
+      await later("saveProfile", { ...v, full_name: v.full_name.trim(), alerts_leads: !!v.alerts_leads, alerts_tasks: !!v.alerts_tasks }, "Profile saved");
+    } else if (kind === "password") {
+      try { await api("changePassword", v); f.reset(); toast("Password changed"); } catch (err) { toast(err.message); }
+    } else if (kind === "approve") {
+      if (await act(() => api("admin-users", { action: "invite", ...v, can_edit: !!v.can_edit, can_email: !!v.can_email }), "Invitation sent")) close();
     } else if (kind === "saveContact" && db.contacts.some((c) => c.email === v.email.trim().toLowerCase() && c.id !== id)) {
       toast("A contact with this email already exists");
     } else if (kind === "saveForm") {
@@ -417,6 +553,7 @@
     } else if (kind === "invite") {
       await act(() => api("admin-users", { action: "invite", ...v, can_edit: !!v.can_edit, can_email: !!v.can_email }), "Invitation sent");
     } else if (kind) {
+      if (kind === "saveTask" && id) v.done = !!db.tasks.find((x) => x.id === id)?.done; // editing must not reopen it
       const convert = f.dataset.convert;
       if (v.email) v.email = v.email.trim().toLowerCase();
       close();
@@ -427,9 +564,62 @@
     if (button) button.disabled = false;
   });
 
+  // Crops to a square and shrinks, so the photo stays small enough to keep in the sheet.
+  async function setPhoto(file) {
+    try {
+      const img = await createImageBitmap(file), side = Math.min(img.width, img.height);
+      const c = Object.assign(document.createElement("canvas"), { width: 160, height: 160 });
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, 160, 160);
+      ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 160, 160);
+      later("saveProfile", { full_name: me.full_name, photo: c.toDataURL("image/jpeg", 0.82) }, "Photo saved");
+    } catch { toast("That file is not a picture I can read"); }
+  }
   const clicks = {
+    photo: () => $("photoFile").click(),
+    noPhoto: () => later("saveProfile", { full_name: me.full_name, photo: "" }, "Photo removed"),
+    preview: (id) => {
+      const t = CRM_STARTERS.find((x) => x.id === id);
+      $("modal").hidden = false;
+      $("modal").innerHTML = `<div><h3>${esc(t.name)}</h3><div><b>Subject:</b> ${esc(t.subject)}</div><div class="card preview">${esc(t.body)}</div><div class="bar">${canEmail ? btn("Use this email", "useStarter", id) + btn("Save to my templates", "keepStarter", id, "ghost") : ""}${btn("Close", "close", "", "ghost")}</div></div>`;
+    },
+    useStarter: (id) => { const t = CRM_STARTERS.find((x) => x.id === id); Object.assign(state.draft, { subject: t.subject, body: t.body }); close(); location.hash = "email"; },
+    keepStarter: (id) => { const t = CRM_STARTERS.find((x) => x.id === id); close(); later("saveTemplate", { name: t.name, subject: t.subject, body: t.body }, "Saved to my templates"); },
+    approve: (id) => {
+      const r = db.requests.find((x) => x.id === id);
+      popup("Approve access", `<div class="two">${input("Name", "full_name", r.full_name, "required")}${input("Email", "email", r.email, 'type="email" required readonly')}${select("Role", "role", [["user", "User"], ["admin", "Admin"]], "user")}</div><label class="check"><input type="checkbox" name="can_edit"> Can add and edit</label><label class="check"><input type="checkbox" name="can_email"> Can send email</label><span class="mut">Check you know this person before approving.</span>`, "approve");
+      $("modal").querySelector(".btn").textContent = "Approve and invite";
+    },
+    dismiss: (id) => act(() => api("admin-users", { action: "dismiss", id }), "Request dismissed"),
     tour: () => tour.start(),
     close, import: importStart, file: () => $("file").click(),
+    openCompany: (n) => { state.company = n; location.hash = "company"; },
+    taskView: (v) => { state.taskView = v; render(); },
+    editTask: (id) => forms.task("", id),
+    toConnect: (id) => { state.formId = id; close(); location.hash = "connect"; },
+    view: (i) => { state.filter = { ...views()[i].filter }; render(); },
+    dropView: (i) => { saveViews(views().filter((_, n) => n !== Number(i))); render(); },
+    clearFilter: () => { state.filter = { status: "", owner: "", tag: "", source: "", sort: state.filter.sort }; render(); },
+    saveView: () => popup("Save this view", input("Name", "name", "", 'required maxlength="30"'), "view"),
+    duplicates: () => {
+      const pairs = duplicates().slice(0, 30);
+      $("modal").hidden = false;
+      $("modal").innerHTML = `<div><h3>Possible duplicates</h3>${pairs.map(([a, b]) => `<div class="card"><div class="line"><span><b>${esc(name(a))}</b> ${esc(a.email)}</span>${btn("Keep this one", "keep", `${a.id}|${b.id}`, "btn sm")}</div><div class="line"><span><b>${esc(name(b))}</b> ${esc(b.email)}</span>${btn("Keep this one", "keep", `${b.id}|${a.id}`, "btn sm")}</div></div>`).join("") || "<p>No likely duplicates found.</p>"}<div>${btn("Close", "close", "", "ghost")}</div></div>`;
+    },
+    merge: (id) => {
+      const c = contact(id);
+      popup(`Merge into ${esc(name(c))}`, `<span class="mut">The contact you choose is removed. Its deals, tasks, notes, emails and lists move to ${esc(c.email)}.</span>${select("Duplicate to remove", "remove_id", contactChoices().filter(([x]) => x !== id), "", "Choose a contact")}`, "merge", id);
+      $("modal").querySelector(".btn").textContent = "Merge";
+    },
+    keep: (ids) => {
+      const [keep_id, remove_id] = ids.split("|");
+      if (confirm(`Merge ${contact(remove_id).email} into ${contact(keep_id).email}? This cannot be undone.`)) act(() => api("mergeContacts", { keep_id, remove_id }), "Contacts merged").then((ok) => ok && close());
+    },
+    cancelMail: (id) => act(() => api("cancelScheduled", { id }), "Scheduled email cancelled"),
+    csvContacts: () => download("contacts.csv", csv(["Email", "First name", "Last name", "Company", "Phone", "Status", "Owner", "Source", "Tags", "Opted out"], db.contacts.map((c) => [c.email, c.first_name, c.last_name, c.company, c.phone, c.status, c.owner, c.source, c.tags, c.do_not_email ? "yes" : ""])), "text/csv"),
+    csvDeals: () => download("deals.csv", csv(["Deal", "Contact", "Stage", "Value", "Currency", "Owner", "Close date", "Lost reason"], db.deals.map((d) => [d.title, contact(d.contact_id)?.email, d.stage, d.value, d.currency || "SEK", d.owner, d.close_date, d.lost_reason])), "text/csv"),
+    backup: () => download(`crm-backup-${today()}.json`, JSON.stringify({ saved: now(), contacts: db.contacts, lists: db.lists, members: db.members, deals: db.deals, tasks: db.tasks, templates: db.templates, forms: db.forms, notes: db.notes, emails: db.emails }, null, 2), "application/json"),
     contact: () => forms.contact(""), edit: (id) => forms.contact(id),
     open: (id) => { state.record = id; state.note = { kind: "note", text: "" }; close(); if (page() === "record") render(); else location.hash = "record"; },
     status: (s) => { const c = contact(state.record); if (c && c.status !== s) later("saveContact", { ...c, status: s }); },
@@ -495,6 +685,10 @@
     else if (t.dataset.task) {
       later("saveTask", { ...db.tasks.find((x) => x.id === t.dataset.task), done: t.checked });
     }
+    else if (t.dataset.filter) { state.filter[t.dataset.filter] = t.value; render(); }
+    else if (t.id === "dealOwner") { state.dealOwner = t.value; render(); }
+    else if (t.id === "connectForm") { state.formId = t.value; render(); }
+    else if (t.id === "photoFile" && t.files[0]) { const file = t.files[0]; t.value = ""; setPhoto(file); }
     else if (t.id === "file" && t.files[0]) { const text = await t.files[0].text(); t.value = ""; importMap(parse(text)); }
     else if (t.id === "tab") {
       try { const r = await api("readSheet", { url: state.url, tab: t.value }); importMap(r.values, `<label>Tab<select id="tab">${options(r.tabs, r.tab)}</select></label>`); } catch (err) { toast(err.message); }
@@ -513,7 +707,9 @@
   document.addEventListener("dragover", (e) => e.target.closest?.(".col") && canEdit && e.preventDefault());
   document.addEventListener("drop", (e) => {
     const col = e.target.closest?.(".col"), d = db.deals.find((x) => x.id === e.dataTransfer.getData("text/plain"));
-    if (col && d && canEdit) { e.preventDefault(); const moved = { ...d, stage: col.dataset.stage }; later("saveDeal", moved, "Deal moved"); }
+    if (col && d && canEdit) { e.preventDefault(); const moved = { ...d, stage: col.dataset.stage };
+      if (moved.stage === "Lost" && d.stage !== "Lost" && !sandbox) moved.lost_reason = prompt("Why was this deal lost? (optional)") || "";
+      later("saveDeal", moved, "Deal moved"); }
   });
   addEventListener("hashchange", () => { close(); state.q = $("search").value = ""; state.list = ""; render(); });
 
@@ -529,7 +725,8 @@
     api: (action, input) => api(action, input),
     reload: async () => { await load(); render(); },
     redraw: () => { render(); keep(); },
-    greeting,
+    open: (id) => clicks.open(id),
+    greeting, money,
     setSandbox: (fake) => { if (fake) real = db; else if (real) { db = real; real = null; } sandbox = fake; state.q = $("search").value = ""; state.list = ""; state.picked.clear(); state.draft = { list_id: "", subject: "", body: "" }; close(); },
     closeFly: () => ($("fly").hidden = true),
   };
@@ -552,7 +749,8 @@
   };
   addEventListener("focus", () => refresh(30000));
   setInterval(() => refresh(120000), 30000);
-  $("who").textContent = `${me.full_name} · ${me.role}`;
+  who();
+  $("who").addEventListener("click", () => { location.hash = "profile"; });
   keep();
   render();
   if (!me.toured) tour.start();

@@ -3,8 +3,9 @@
 window.CRMAssistant = (app) => {
   const { $, esc } = CRM;
   const log = $("botLog");
-  const pages = { home: "Home", leads: "Leads", forms: "Website forms", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", email: "Send email", templates: "Templates" };
+  const pages = { home: "Home", leads: "Leads", forms: "Website forms", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", email: "Send email", templates: "Templates", connect: "Website connection", reports: "Reports" };
   const examples = ["Summary", "How do I import contacts?", "Create list VIP", "Add task Call Anna tomorrow"];
+  const adminExamples = ["Show open deals", "Which tasks are overdue", "Show newest contacts", "What is our win rate"];
   let pending = null;
 
   const say = (text, mine = false, buttons = []) => {
@@ -67,15 +68,56 @@ window.CRMAssistant = (app) => {
     return say(reply || "I did not get that. Try one of these.", false, examples.map((t) => [t, () => ask(t)]));
   };
 
+  // Admins can ask about anything in the CRM. These answers are worked out here, so no data leaves the browser.
+  function answer(t) {
+    const db = app.db, q = t.toLowerCase().replace(/\?+$/, "");
+    const today = new Date().toISOString().slice(0, 10);
+    const byId = (id) => db.contacts.find((c) => c.id === id);
+    const list = (rows, empty, page) => () => say(rows.length ? `${rows.slice(0, 10).join("\n")}${rows.length > 10 ? `\n…and ${rows.length - 10} more` : ""}` : empty, false, page && rows.length ? [[`Open ${pages[page]}`, () => go(page)]] : []);
+    const about = db.contacts.find((c) => q.includes(c.email)) || db.contacts.find((c) => { const n = app.name(c).toLowerCase(); return n.length > 2 && new RegExp(`(^|\\W)${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|\\W)`).test(q); });
+    if (about && !/^(add|create|new|find|search)\b/.test(q)) {
+      const deals = db.deals.filter((d) => d.contact_id === about.id), last = db.notes.find((n) => n.contact_id === about.id);
+      return () => say([`${app.name(about)} (${about.status})`, `Email: ${about.email}`, about.phone && `Phone: ${about.phone}`, about.company && `Company: ${about.company}`, about.source && `Source: ${about.source}`,
+        `Deals: ${deals.map((d) => `${d.title} (${d.stage}, ${app.money([d])})`).join("; ") || "none"}`, last && `Last activity: ${String(last.text).split("\n")[0]}`].filter(Boolean).join("\n"), false,
+      [["Open contact", () => app.open(about.id)]]);
+    }
+    const stage = db.stages.find((s) => new RegExp(`\\b${s.toLowerCase()}\\b`).test(q));
+    if (/\bdeals?\b|pipeline|revenue|value|win rate/.test(q) && !/^(add|create|new|how (do|can|to))\b/.test(q)) {
+      const won = db.deals.filter((d) => d.stage === "Won").length, lost = db.deals.filter((d) => d.stage === "Lost").length;
+      if (/win rate|conversion/.test(q)) return () => say(won + lost ? `Win rate: ${Math.round((won / (won + lost)) * 100)}% (${won} won, ${lost} lost)` : "No deals have been won or lost yet.");
+      const rows = db.deals.filter((d) => (stage ? d.stage === stage : /open|pipeline/.test(q) ? !["Won", "Lost"].includes(d.stage) : true)).sort((a, b) => b.value - a.value);
+      return () => say(rows.length ? `${rows.length} deal(s), total ${app.money(rows)}\n${rows.slice(0, 8).map((d) => `${d.title}: ${d.stage}, ${app.money([d])}${byId(d.contact_id) ? `, ${app.name(byId(d.contact_id))}` : ""}`).join("\n")}` : "No deals match that.", false, [["Open Deals", () => go("deals")]]);
+    }
+    if (/\btasks?\b|to.?do|overdue|follow.?ups?/.test(q) && !/^(add|create|new|how (do|can|to))\b/.test(q)) {
+      const rows = db.tasks.filter((x) => !x.done && (/overdue|late/.test(q) ? x.due && x.due < today : /today/.test(q) ? x.due === today : true)).sort((a, b) => String(a.due || "9").localeCompare(String(b.due || "9")));
+      return list(rows.map((x) => `${x.title}${x.due ? `, due ${x.due}` : ""}`), "No tasks match that.", "tasks");
+    }
+    if (/\b(team|users?|colleagues?|admins?)\b/.test(q) && /^(who|list|show)\b/.test(q)) return list(db.users.map((u) => `${u.full_name}, ${u.email} (${u.role}${u.active ? "" : ", disabled"})`), "No users.", "home");
+    const status = db.statuses.find((s) => new RegExp(`\\b${s.toLowerCase()}s?\\b`).test(q));
+    const company = (q.match(/\b(?:at|from) (.+)$/) || [])[1];
+    if (/^(who|list|show|which|give)\b/.test(q) && (status || company || /contacts?|newest|latest|recent/.test(q))) {
+      let rows = db.contacts.filter((c) => (status ? c.status === status : true) && (company ? String(c.company).toLowerCase().includes(company) : true));
+      if (/newest|latest|recent/.test(q)) rows = [...rows].reverse().slice(0, 5);
+      return list(rows.map((c) => `${app.name(c)}, ${c.email}${c.company ? `, ${c.company}` : ""}`), "No contacts match that.", "contacts");
+    }
+    if (/source|where.*leads?.*from/.test(q)) {
+      const by = {};
+      db.contacts.forEach((c) => (by[c.source || "Added by hand"] = (by[c.source || "Added by hand"] || 0) + 1));
+      return list(Object.entries(by).map(([k, v]) => `${k}: ${v}`), "No contacts yet.");
+    }
+    return null;
+  }
+
   // Common requests, understood here in the browser.
   function local(text) {
     const t = text.trim().replace(/[.!]+$/, "");
     let m;
     const db = app.db;
     if (/\btour\b/i.test(t)) return () => app.startTour();
+    if (app.me.role === "admin") { const found = answer(t); if (found) return found; }
     if (/^(summary|overview|status|report)\b/i.test(t) || /how (many|much)/i.test(t)) {
       const open = db.deals.filter((d) => !["Won", "Lost"].includes(d.stage));
-      return () => say(`Contacts: ${db.contacts.length} (${db.contacts.filter((c) => c.status === "Lead").length} leads)\nLists: ${db.lists.length}\nOpen deals: ${open.length}, value ${open.reduce((s, d) => s + d.value, 0).toLocaleString()}\nWon deals: ${db.deals.filter((d) => d.stage === "Won").length}\nOpen tasks: ${db.tasks.filter((x) => !x.done).length}\nEmails sent: ${db.emails.length}`, false, [["Open Home", () => go("home")]]);
+      return () => say(`Contacts: ${db.contacts.length} (${db.contacts.filter((c) => c.status === "Lead").length} leads)\nLists: ${db.lists.length}\nOpen deals: ${open.length}, value ${app.money(open)}\nWon deals: ${db.deals.filter((d) => d.stage === "Won").length}\nOpen tasks: ${db.tasks.filter((x) => !x.done).length}\nEmails sent: ${db.emails.length}`, false, [["Open Home", () => go("home")]]);
     }
     if (/^(how|where|help)\b|what can you/i.test(t)) {
       const help = [
@@ -113,7 +155,11 @@ window.CRMAssistant = (app) => {
     say(text, true);
     const known = local(text);
     if (known) return known();
-    if (!app.me.ai) return run("none");
+    if (!app.me.ai) {
+      return app.me.role === "admin"
+        ? say("I can answer questions about your contacts, deals, tasks, leads and team. To answer general questions too, add a free Google AI key: in Apps Script open Project Settings, then Script properties, and add GEMINI_API_KEY.", false, adminExamples.map((x) => [x, () => ask(x)]))
+        : run("none");
+    }
     const wait = say("Thinking…");
     try {
       const r = await app.api("assistant", { text });
@@ -122,7 +168,7 @@ window.CRMAssistant = (app) => {
     } catch (e) { wait.remove(); say(e.message); }
   }
 
-  const greet = () => say(`${app.greeting()}! I am your CRM assistant. What would you like to do?`, false, examples.map((t) => [t, () => ask(t)]));
+  const greet = () => say(`${app.greeting()}! I am your CRM assistant. What would you like to do?`, false, (app.me.role === "admin" ? adminExamples : examples).map((t) => [t, () => ask(t)]));
   const show = (open) => {
     $("bot").hidden = !open;
     $("botBtn").setAttribute("aria-expanded", open);
