@@ -2,17 +2,22 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'self'">
 <meta name="referrer" content="no-referrer"><meta name="robots" content="noindex">
-<title>CRM · GO MO CRM</title><link rel="stylesheet" href="css/theme.css"></head>
+<title>GO MO CRM</title><link rel="stylesheet" href="css/theme.css"></head>
 <body><div class="shell">
 <nav id="rail" aria-label="Main"></nav>
 <div id="fly" hidden></div>
 <div class="page">
-<header><img class="logo" src="assets/logo.svg" alt="GO MO Group"><input id="search" type="search" placeholder="Find in CRM" aria-label="Find in CRM"><div class="who"><span class="pill" id="who"></span><button class="ghost" id="out">Sign out</button></div></header>
+<div id="practice" hidden><span>Practice mode: sample data. Nothing is saved or sent.</span><button type="button" class="ghost sm" id="exitTour">Exit tour</button></div>
+<header><a href="#home" title="Home"><img class="logo" src="assets/logo.svg" alt="GO MO Group, go to home page"></a><input id="search" type="search" placeholder="Find in CRM" aria-label="Find in CRM"><div class="who"><span class="pill" id="who"></span><button class="ghost" id="out">Sign out</button></div></header>
 <main><div class="top"><h1 id="title">Loading</h1><div class="bar" id="actions"></div></div><div id="view"></div></main>
 </div></div>
 <div id="modal" hidden></div>
 <input type="file" id="file" accept=".csv,.tsv,.txt" hidden>
+<button type="button" class="btn" id="botBtn" aria-expanded="false">Ask assistant</button>
+<aside id="bot" aria-label="Assistant" hidden><header><b>CRM assistant</b><button type="button" id="botClose" aria-label="Close">×</button></header><div id="botLog" aria-live="polite"></div><form id="botForm"><input id="botText" placeholder="Type a task, e.g. create list VIP" aria-label="Message" maxlength="500" autocomplete="off"><button class="btn">Send</button></form></aside>
 <script src="js/config.js"></script>
 <script src="js/core.js"></script>
+<script src="js/assistant.js"></script>
+<script src="js/tour.js"></script>
 <script src="js/app.js"></script>
 </body></html>
