@@ -7,14 +7,16 @@
     $("msg").textContent = "";
     $("go").disabled = true;
     try {
-      const data = await api("login", { email: $("email").value.trim(), password: $("password").value });
+      const data = await api("login", { email: $("email").value.trim(), password: $("password").value, app: true });
+      sessionStorage.removeItem("crm_boot");
       sessionStorage.setItem("crm_token", data.token);
       if (adminPage && data.user.role !== "admin") {
         await api("signOut");
         sessionStorage.removeItem("crm_token");
         throw new Error("This account does not have admin access.");
       }
-      await api("logSession");
+      // Keep what just arrived, so the next page opens without waiting for the server again.
+      try { sessionStorage.setItem("crm_boot", JSON.stringify({ me: data.me, db: data.db })); } catch {}
       location.href = "app.html";
     } catch (err) {
       $("msg").textContent = err.message;

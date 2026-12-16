@@ -8,7 +8,7 @@ window.CRMTour = (app) => {
     const id = () => "practice" + ++n, now = () => new Date().toISOString();
     const db = {
       contacts: [["Maria", "Berg", "Nordic AB"], ["Johan", "Lind", "Lind Studio"]].map(([first_name, last_name, company]) => ({ id: id(), email: `${first_name.toLowerCase()}@sample.test`, first_name, last_name, company, phone: "", status: "Lead", owner: "", created_at: now(), do_not_email: false })),
-      lists: [], members: [], deals: [], tasks: [], templates: [], emails: [], users: [], log: [],
+      lists: [], members: [], deals: [], tasks: [], templates: [], forms: [], notes: [], emails: [], users: [], log: [],
       stages: app.db.stages, statuses: app.db.statuses, gmail: app.db.gmail, quota: app.db.quota,
     };
     const save = (rows, input, extra = {}) => {
@@ -144,7 +144,9 @@ window.CRMTour = (app) => {
     app.setSandbox(null);
     app.me.toured = true;
     location.hash = "home";
-    try { await app.server("tourDone"); await app.reload(); } catch (e) { app.toast(e.message); }
+    app.redraw();
+    app.greet();
+    try { await app.server("tourDone"); } catch (e) { app.toast(e.message); }
   }
   $("exitTour").addEventListener("click", stop);
   app.startTour = start;

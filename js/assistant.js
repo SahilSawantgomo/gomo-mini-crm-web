@@ -3,7 +3,7 @@
 window.CRMAssistant = (app) => {
   const { $, esc } = CRM;
   const log = $("botLog");
-  const pages = { home: "Home", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", email: "Send email", templates: "Templates" };
+  const pages = { home: "Home", leads: "Leads", forms: "Website forms", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", email: "Send email", templates: "Templates" };
   const examples = ["Summary", "How do I import contacts?", "Create list VIP", "Add task Call Anna tomorrow"];
   let pending = null;
 
@@ -60,7 +60,7 @@ window.CRMAssistant = (app) => {
     if (action === "draft" && app.canEmail) {
       Object.assign(app.state.draft, { subject: String(a.subject || ""), body: String(a.body || "") });
       go("email");
-      app.reload();
+      app.redraw();
       return say("I put a draft on the Send email page. Check it, choose a list and send it yourself.");
     }
     if (action === "open" && pages[a.page]) { go(a.page); return say(reply || `Opened ${pages[a.page]}.`); }
@@ -79,6 +79,7 @@ window.CRMAssistant = (app) => {
     }
     if (/^(how|where|help)\b|what can you/i.test(t)) {
       const help = [
+        [/website|form|integrat|lead/i, "Open Website forms and press Create form. Then press Get code and paste it on your website. Enquiries arrive under Leads.", "forms"],
         [/import|upload|sheet|csv/i, "Open Contacts and press Import. Paste rows from your sheet, or upload a CSV, then match the columns. You can add them to a list at the same time.", "contacts"],
         [/list/i, "Open Lists and press Create list. To fill it, tick contacts on the Contacts page and press Add to list.", "lists"],
         [/deal|pipeline/i, "Open Deals and press Create deal. Drag a card to move it to another stage.", "deals"],
@@ -121,12 +122,16 @@ window.CRMAssistant = (app) => {
     } catch (e) { wait.remove(); say(e.message); }
   }
 
+  const greet = () => say(`${app.greeting()}! I am your CRM assistant. What would you like to do?`, false, examples.map((t) => [t, () => ask(t)]));
   const show = (open) => {
     $("bot").hidden = !open;
     $("botBtn").setAttribute("aria-expanded", open);
-    if (open && !log.children.length) say(`Hi ${app.me.full_name.split(" ")[0]}. Tell me what you want to do.`, false, examples.map((t) => [t, () => ask(t)]));
+    if (open && !log.children.length) greet();
     if (open) $("botText").focus();
   };
+  const reset = () => { pending = null; log.innerHTML = ""; };
+  $("botNew").addEventListener("click", (e) => { e.stopPropagation(); reset(); greet(); $("botText").value = ""; $("botText").focus(); });
+  $("botClear").addEventListener("click", (e) => { e.stopPropagation(); reset(); $("botText").focus(); });
   $("botBtn").addEventListener("click", () => show($("bot").hidden));
   $("botClose").addEventListener("click", () => show(false));
   $("botForm").addEventListener("submit", (e) => {
@@ -136,5 +141,6 @@ window.CRMAssistant = (app) => {
     $("botText").value = "";
     if (text) ask(text);
   });
-  app.resetAssistant = () => { pending = null; log.innerHTML = ""; show(false); };
+  app.resetAssistant = () => { reset(); show(false); };
+  app.greet = () => show(true);
 };

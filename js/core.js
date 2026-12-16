@@ -8,17 +8,25 @@ window.CRM = (() => {
     t.setAttribute("role", "status");
     setTimeout(() => t.remove(), 4500);
   };
+  let waiting = 0;
+  const busy = (n) => { waiting += n; document.documentElement.classList.toggle("busy", waiting > 0); };
+  // CRM.fresh holds the up-to-date data that arrives with the answer to a save.
+  const crm = { $, esc, toast, api, fresh: null };
   async function api(action, input = {}) {
     let out;
+    busy(1);
     try {
       // text/plain keeps this a "simple" request, which Apps Script can answer across domains.
-      const res = await fetch(window.CRM_CONFIG.api, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action, token: sessionStorage.getItem("crm_token"), input }) });
+      const res = await fetch(window.CRM_CONFIG.api, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action, token: sessionStorage.getItem("crm_token"), input, reload: true }) });
       out = await res.json();
     } catch {
       throw new Error("Could not reach the server");
+    } finally {
+      busy(-1);
     }
+    crm.fresh = out.db || null;
     if (out.error) throw new Error(out.error);
     return out.data;
   }
-  return { $, esc, toast, api };
+  return crm;
 })();
