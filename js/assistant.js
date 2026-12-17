@@ -4,8 +4,8 @@ window.CRMAssistant = (app) => {
   const { $, esc } = CRM;
   const log = $("botLog");
   const pages = { home: "Home", leads: "Leads", forms: "Website forms", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", email: "Send email", templates: "Templates", connect: "Website connection", reports: "Reports" };
-  const examples = ["Summary", "How do I import contacts?", "Create list VIP", "Add task Call Anna tomorrow"];
-  const adminExamples = ["Show open deals", "Which tasks are overdue", "Show newest contacts", "What is our win rate"];
+  const examples = ["My tasks", "Summary", "How do I import contacts?", "Add task Call Anna tomorrow"];
+  const adminExamples = ["My tasks", "Show open deals", "Which tasks are overdue", "What is our win rate"];
   let pending = null;
 
   const say = (text, mine = false, buttons = []) => {
@@ -65,7 +65,7 @@ window.CRMAssistant = (app) => {
       return say("I put a draft on the Send email page. Check it, choose a list and send it yourself.");
     }
     if (action === "open" && pages[a.page]) { go(a.page); return say(reply || `Opened ${pages[a.page]}.`); }
-    return say(reply || "I did not get that. Try one of these.", false, examples.map((t) => [t, () => ask(t)]));
+    return say(reply || "I did not get that. Try one of these.", false, offer());
   };
 
   // Admins can ask about anything in the CRM. These answers are worked out here, so no data leaves the browser.
@@ -88,10 +88,6 @@ window.CRMAssistant = (app) => {
       const rows = db.deals.filter((d) => (stage ? d.stage === stage : /open|pipeline/.test(q) ? !["Won", "Lost"].includes(d.stage) : true)).sort((a, b) => b.value - a.value);
       return () => say(rows.length ? `${rows.length} deal(s), total ${app.money(rows)}\n${rows.slice(0, 8).map((d) => `${d.title}: ${d.stage}, ${app.money([d])}${byId(d.contact_id) ? `, ${app.name(byId(d.contact_id))}` : ""}`).join("\n")}` : "No deals match that.", false, [["Open Deals", () => go("deals")]]);
     }
-    if (/\btasks?\b|to.?do|overdue|follow.?ups?/.test(q) && !/^(add|create|new|how (do|can|to))\b/.test(q)) {
-      const rows = db.tasks.filter((x) => !x.done && (/overdue|late/.test(q) ? x.due && x.due < today : /today/.test(q) ? x.due === today : true)).sort((a, b) => String(a.due || "9").localeCompare(String(b.due || "9")));
-      return list(rows.map((x) => `${x.title}${x.due ? `, due ${x.due}` : ""}`), "No tasks match that.", "tasks");
-    }
     if (/\b(team|users?|colleagues?|admins?)\b/.test(q) && /^(who|list|show)\b/.test(q)) return list(db.users.map((u) => `${u.full_name}, ${u.email} (${u.role}${u.active ? "" : ", disabled"})`), "No users.", "home");
     const status = db.statuses.find((s) => new RegExp(`\\b${s.toLowerCase()}s?\\b`).test(q));
     const company = (q.match(/\b(?:at|from) (.+)$/) || [])[1];
@@ -108,12 +104,76 @@ window.CRMAssistant = (app) => {
     return null;
   }
 
+  const OFF_TOPIC = "Sorry, I cannot give information on this. I can only help with your CRM: contacts, leads, deals, tasks, lists, emails, forms and reports.";
+  const offer = () => (app.me.role === "admin" ? adminExamples : examples).map((t) => [t, () => ask(t)]);
+  const BASICS = {
+    crm: "A CRM keeps your contacts, sales opportunities and follow-ups in one place, so the team knows who to contact and what to do next.",
+    lead: "A lead is a person who has shown interest but is not a customer yet. They are listed on the Leads page.",
+    contact: "A contact is any person saved in the CRM, with their email, company, status and history.",
+    deal: "A deal is a sales opportunity with a value and a stage. You can drag it between stages on the Deals page.",
+    pipeline: "The pipeline shows your deals by stage: New, Qualified, Meeting, Proposal, then Won or Lost.",
+    list: "A list is a group of contacts that you can email together.",
+    task: "A task is something to do, with a due date and a person assigned to it.",
+    template: "A template is a saved email that you can reuse.",
+    "win rate": "Win rate is the share of closed deals that were won.",
+  };
+  // Words that show a message is about the CRM. Anything without one is politely turned down.
+  const CRM_WORDS = /\b(crm|contacts?|leads?|deals?|pipeline|tasks?|to.?dos?|follow.?ups?|overdue|lists?|e?-?mails?|newsletters?|templates?|forms?|website|reports?|compan(y|ies)|customers?|team|users?|colleagues?|admins?|access|invite|import|csv|sheet|tour|summary|overview|status|win rate|conversion|(our|my) revenue|profile|password|dashboard)\b/i;
+
+  // Greetings, thanks and the basic terms.
+  function smallTalk(t) {
+    const q = t.toLowerCase().replace(/[?!.,]+/g, "").trim();
+    if (/^(hi+|hello+|hey+|hai|namaste|good (morning|afternoon|evening|day))( there| team| assistant)?$/.test(q)) return () => say(`${app.greeting()}! How can I help you with your CRM today?`, false, offer());
+    if (/^how are (you|u)( today| doing)?$/.test(q)) return () => say("I am ready to help, thank you. What shall we work on in the CRM?", false, offer());
+    if (/^(ok |okay |great |many )?(thanks|thank you|thankyou)( so much| a lot)?$/.test(q)) return () => say("You are welcome. Anything else in the CRM?");
+    if (/^(ok|okay|cool|great|nice)$/.test(q)) return () => say("Tell me when you need something else in the CRM.");
+    if (/^(bye|goodbye|see you)( later| soon)?$/.test(q)) return () => say("Goodbye, and have a good day.");
+    if (/^(who are you|what can you do|help|help me)$/.test(q)) return () => say("I am your CRM assistant. I can show and update tasks, add contacts, deals and lists, give you a summary, find people and show you where things are.", false, offer());
+    const m = q.match(/^(?:what is|what are|what's|explain|define) (?:a |an |the )?(crm|lead|contact|deal|pipeline|list|task|template|win rate)s?(?: in (?:a |the )?crm)?$/);
+    return m ? () => say(BASICS[m[1]]) : null;
+  }
+
+  // Task updates: mark done or move the date, always after a yes.
+  const byDue = (rows) => [...rows].sort((a, b) => String(a.due || "9").localeCompare(String(b.due || "9")));
+  const askDone = (x) => confirmThen(`Mark task "${x.title}" as done?`, "saveTask", { ...x, done: true }, "tasks");
+  function change(words, apply) {
+    const w = words.trim().toLowerCase().replace(/^["']|["']$/g, "");
+    const open = app.db.tasks.filter((x) => !x.done);
+    const exact = open.filter((x) => x.title.toLowerCase() === w);
+    const hits = exact.length ? exact : open.filter((x) => x.title.toLowerCase().includes(w));
+    if (!hits.length) return say(`I found no open task matching "${words}".`, false, [["My tasks", () => ask("My tasks")]]);
+    if (hits.length === 1) return apply(hits[0]);
+    say("Which task do you mean?", false, byDue(hits).slice(0, 5).map((x) => [`${x.title}${x.due ? `, due ${x.due}` : ""}`, () => apply(x)]));
+  }
+  function tasks(t) {
+    const q = t.toLowerCase().replace(/\?+$/, "");
+    let m;
+    if ((m = t.match(/^(?:mark|set) (?:the )?(?:task )?(.+?) (?:as )?(?:done|complete|completed)$/i)) || (m = t.match(/^(?:complete|finish|close) (?:the )?task (.+)$/i))) return () => change(m[1], askDone);
+    if ((m = t.match(/^(?:move|change|reschedule|postpone|update) (?:the )?task (.+?) (?:to|due|on) (today|tomorrow|\d{4}-\d{2}-\d{2})$/i))) {
+      const due = day(m[2]);
+      return () => change(m[1], (x) => confirmThen(`Change the due date of "${x.title}" to ${due}?`, "saveTask", { ...x, due }, "tasks"));
+    }
+    if (!/\btasks?\b|to.?do|overdue|follow.?ups?/.test(q) || /^(add|create|new|how (do|can|to)|open|go to)\b/.test(q)) return null;
+    return () => {
+      const today = day("today"), mine = /\bmy\b/.test(q);
+      const rows = byDue(app.db.tasks.filter((x) => !x.done && (!mine || x.owner === app.me.email) && (/overdue|late/.test(q) ? x.due && x.due < today : /today/.test(q) ? x.due === today : true)));
+      if (!rows.length) return say(mine ? "You have no open tasks matching that." : "No tasks match that.");
+      const done = app.canEdit ? rows.slice(0, 4).map((x) => [`Mark done: ${x.title}`, () => askDone(x)]) : [];
+      say(`${rows.slice(0, 10).map((x) => `${x.title}${x.due ? `, due ${x.due}` : ""}`).join("\n")}${rows.length > 10 ? `\n…and ${rows.length - 10} more` : ""}`, false, [...done, ["Open Tasks", () => go("tasks")]]);
+    };
+  }
+
   // Common requests, understood here in the browser.
   function local(text) {
     const t = text.trim().replace(/[.!]+$/, "");
     let m;
     const db = app.db;
     if (/\btour\b/i.test(t)) return () => app.startTour();
+    const basic = smallTalk(t) || tasks(t);
+    if (basic) return basic;
+    const known = db.contacts.some((c) => { const n = app.name(c).toLowerCase(); const firm = String(c.company || "").toLowerCase(); return t.toLowerCase().includes(c.email) || (n.length > 2 && t.toLowerCase().includes(n)) || (firm.length > 2 && t.toLowerCase().includes(firm)); });
+    const command = /^(add|create|new|find|search)\b/i.test(t) || Object.values(pages).some((v) => t.toLowerCase().endsWith(v.toLowerCase()) && /^(open|go to|show)\b/i.test(t));
+    if (!known && !command && !CRM_WORDS.test(t)) return () => say(OFF_TOPIC, false, offer());
     if (app.me.role === "admin") { const found = answer(t); if (found) return found; }
     if (/^(summary|overview|status|report)\b/i.test(t) || /how (many|much)/i.test(t)) {
       const open = db.deals.filter((d) => !["Won", "Lost"].includes(d.stage));
@@ -155,11 +215,7 @@ window.CRMAssistant = (app) => {
     say(text, true);
     const known = local(text);
     if (known) return known();
-    if (!app.me.ai) {
-      return app.me.role === "admin"
-        ? say("I can answer questions about your contacts, deals, tasks, leads and team. To answer general questions too, add a free Google AI key: in Apps Script open Project Settings, then Script properties, and add GEMINI_API_KEY.", false, adminExamples.map((x) => [x, () => ask(x)]))
-        : run("none");
-    }
+    if (!app.me.ai) return say("I did not understand that. Try one of these, or say for example: mark task Call Anna done.", false, offer());
     const wait = say("Thinking…");
     try {
       const r = await app.api("assistant", { text });

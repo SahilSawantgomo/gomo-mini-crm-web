@@ -2,6 +2,8 @@
 (async () => {
   const { $, esc, toast, api: server } = CRM;
   let sandbox = null; // set during the practice tour, so nothing reaches the real CRM
+  const MOTTOS = ["Who is one lead you can follow up today?", "Small follow-ups win big deals. Which one will you send now?", "What is the one task that would make today a good day?", "Every no brings you closer to a yes. Who will you ask next?", "Which customer would love to hear from you this week?", "Progress beats perfection. What can you finish in the next 15 minutes?", "Who on the team could use your help today?", "A kind, clear email opens doors. Whose door will you knock on?", "What did you learn from your last meeting that helps the next one?", "Great teams share wins. What is yours today?", "Which deal can move one stage forward before you log off?", "Consistency is a superpower. What will you repeat today?", "Listen first. What does your lead really need?", "One honest conversation can change a pipeline. Who will you call?", "What would make a customer say: that was easy?", "Start with the hardest task. Which one is it?", "Thank someone today. Who made your work easier?", "Momentum starts with one click. What will yours be?", "Curiosity closes more than pressure. What will you ask?", "Done today is a gift to tomorrow. What can you tick off?", "Which quiet lead deserves a second chance?", "Good notes today save a deal next month. Are yours up to date?", "Aim a little higher. What is your stretch goal this week?", "You do not need a perfect day, just a focused hour. When is yours?"];
+  const motto = () => MOTTOS[Math.floor(Date.now() / 150000) % MOTTOS.length]; // a new one every 2.5 minutes
   const api = (action, input) => (sandbox ? sandbox(action, input) : server(action, input));
   const bye = () => { sessionStorage.removeItem("crm_token"); sessionStorage.removeItem("crm_boot"); location.replace("index.html"); };
   if (!sessionStorage.getItem("crm_token")) return bye();
@@ -327,7 +329,7 @@
       const chart = (title, items) => { const max = Math.max(1, ...items.map(([, n]) => n)); return `<div class="card"><h2>${title}</h2>${items.map(([label, n]) => `<div class="row"><span>${label}</span><span>${n ? `<div class="fill" style="width:${(n / max) * 100}%"></div>` : ""}</span><span>${n}</span></div>`).join("")}</div>`; };
       const block = (title, rows, empty) => `<div class="card"><h2>${title}</h2>${rows.join("") || `<p class="mut">${empty}</p>`}</div>`;
       const line = (left, right) => `<div class="line"><span>${left}</span><span class="mut">${right}</span></div>`;
-      return `<h2>${esc(greeting())}</h2><p class="mut">Here is everything in your CRM today.</p>${db.requests?.length ? `<div class="card bar"><b>${db.requests.length} person(s) asked for access</b><a class="btn sm" href="#users">Review</a></div>` : ""}
+      return `<h2>${esc(greeting())}</h2><p class="mut">Here is everything in your CRM today.</p><div class="card motto"><div class="eye">Team motivation</div><p id="motto">${esc(motto())}</p></div>${db.requests?.length ? `<div class="card bar"><b>${db.requests.length} person(s) asked for access</b><a class="btn sm" href="#users">Review</a></div>` : ""}
         <div class="grid">${kpi("Contacts", db.contacts.length, `${companies} companies`, "contacts")}${kpi("Leads", count("Lead"), `${count("Customer")} customers`, "leads")}${kpi("Open deals", open.length, `value ${sum(open)}`, "deals")}${kpi("Won deals", won.length, `value ${sum(won)}`, "deals")}${kpi("Lists", db.lists.length, "for email", "lists")}${kpi("Emails sent", db.emails.length, `${db.quota} left today`, "email")}${kpi("Tasks due", due.filter((t) => t.due && t.due <= today).length, `${due.length} open in total`, "tasks")}</div>
         <div class="grid wide">${chart("Deals by stage", db.stages.map((s) => [s, db.deals.filter((d) => d.stage === s).length]))}${chart("Contacts by status", db.statuses.map((s) => [s, count(s)]))}
         ${block("Next tasks", due.slice(0, 5).map((t) => line(esc(t.title), esc(t.due || "no date"))), "No open tasks.")}
@@ -730,6 +732,8 @@
     setSandbox: (fake) => { if (fake) real = db; else if (real) { db = real; real = null; } sandbox = fake; state.q = $("search").value = ""; state.list = ""; state.picked.clear(); state.draft = { list_id: "", subject: "", body: "" }; close(); },
     closeFly: () => ($("fly").hidden = true),
   };
+  // The line changes by the clock, so the whole team sees the same one.
+  setInterval(() => { const el = $("motto"); if (el && el.textContent !== motto()) el.textContent = motto(); }, 5000);
   const tour = CRMTour(app);
   CRMAssistant(app, tour);
 
