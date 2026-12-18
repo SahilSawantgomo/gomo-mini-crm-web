@@ -92,6 +92,48 @@ window.CRMAssistant = (app) => {
       return { summary: `Add task "${a.title}"${a.due ? ` due ${a.due}` : ""}${c ? ` for ${app.name(c)}` : ""}, assigned to ${who.self ? "you" : who.full_name}? ${who.self ? "You" : "They"} will get an email.`, calls: [["saveTask", { title: a.title, due: a.due || "", contact_id: c?.id || "", owner: who.email }]], page: "tasks",
         done: `Done. The task "${a.title}" is created and assigned to ${who.self ? "you" : who.full_name}. ${who.self ? "You" : "They"} will get an email about it.` };
     }
+    if (action === "automation") {
+      if (app.me.role !== "admin") return { say: "Only admins can create automations." };
+      const trig = { lead_added: "a new lead is added", added_to_list: "a contact is added to a list", deal_created: "a deal is created", deal_stage: "a deal changes stage" };
+      if (!trig[a.trigger]) return { say: "What should start it? For example: a new lead is added, a deal is created, a deal changes stage, or a contact is added to a list." };
+      let stage = "", list_id = "";
+      if (a.trigger === "deal_stage" && a.stage) { stage = stageOf(a.stage); if (!stage) return { say: `Which stage? ${db.stages.join(", ")}.` }; }
+      if (a.trigger === "added_to_list" && a.list) {
+        const hits = pickBy(db.lists, "name", a.list);
+        if (!hits.length) return { say: `I found no list called "${a.list}". Your lists: ${db.lists.map((l) => l.name).join(", ") || "none yet"}.` };
+        if (hits.length > 1) return which("list", hits, "name");
+        list_id = hits[0].id;
+      }
+      const lines = [], actions = [];
+      for (const x of a.actions || []) {
+        if (x.type === "notify") {
+          const to = !x.to || /^admins?$/i.test(x.to) ? "admins" : /^owner$/i.test(x.to) ? "owner" : teamBy(x.to)?.email;
+          if (!to) return { say: `I could not find a team member called "${x.to}". Your team: ${(db.team || []).map((p) => p.full_name).join(", ")}.` };
+          actions.push({ type: "notify", to, note: x.note || "" });
+          lines.push(`Email ${to === "admins" ? "all admins" : to === "owner" ? "the owner" : teamBy(to).full_name}${a.trigger.startsWith("deal") ? " with the deal amount and stage" : " with the details"}`);
+        } else if (x.type === "add_to_list") {
+          const hits = pickBy(db.lists, "name", x.list);
+          if (!hits.length) return { say: `I found no list called "${x.list || ""}". Your lists: ${db.lists.map((l) => l.name).join(", ") || "none yet"}.` };
+          if (hits.length > 1) return which("list", hits, "name");
+          actions.push({ type: "add_to_list", list_id: hits[0].id });
+          lines.push(`Add the contact to the list "${hits[0].name}"`);
+        } else if (x.type === "create_task") {
+          const who = x.assignee ? teamBy(x.assignee) : null;
+          if (x.assignee && !who && !/^owner$/i.test(x.assignee)) return { say: `I could not find a team member called "${x.assignee}". Your team: ${(db.team || []).map((p) => p.full_name).join(", ")}.` };
+          actions.push({ type: "create_task", title: x.title || "Follow up {name}", days: Number(x.days) || 0, assignee: who ? who.email : "owner" });
+          lines.push(`Create the task "${x.title || "Follow up {name}"}" for ${who ? (who.self ? "you" : who.full_name) : "the owner"}, who gets an email`);
+        } else if (x.type === "set_status") {
+          const st = statusOf(x.status);
+          if (!st) return { say: `Which status? ${db.statuses.join(", ")}.` };
+          actions.push({ type: "set_status", status: st });
+          lines.push(`Set the contact's status to ${st}`);
+        }
+      }
+      if (!actions.length) return { say: "What should it do? For example: email the admins, add the contact to a list, or create a task." };
+      const name = a.name || `${trig[a.trigger][0].toUpperCase()}${trig[a.trigger].slice(1)}${stage ? ` to ${stage}` : ""}`;
+      return { summary: `Create the automation "${name}"?\nWhen ${trig[a.trigger]}${stage ? ` and it moves to ${stage}` : ""}${list_id ? ` (list "${db.lists.find((l) => l.id === list_id).name}")` : ""}:\n${lines.map((l) => `- ${l}`).join("\n")}`,
+        calls: [["saveWorkflow", { name, trigger: a.trigger, stage, list_id, actions, active: true }]], page: "automations", done: `Done. The automation "${name}" is created and switched on. You can see it under Settings, Automations.` };
+    }
     if (action === "list") return a.name ? { summary: `Create a list called "${a.name}"?`, calls: [["saveList", { name: a.name }]], page: "lists" } : { say: "What should the list be called?" };
     if (action === "move_deal") {
       const st = stageOf(a.stage);
@@ -211,7 +253,7 @@ window.CRMAssistant = (app) => {
     "win rate": "Win rate is the share of closed deals that were won.",
   };
   // Words that show a message is about the CRM. Anything without one is politely turned down.
-  const CRM_WORDS = /\b(crm|contacts?|leads?|deals?|pipeline|tasks?|to.?dos?|follow.?ups?|overdue|lists?|e?-?mails?|newsletters?|templates?|forms?|website|reports?|compan(y|ies)|customers?|team|users?|colleagues?|admins?|access|invite|import|csv|sheet|tour|summary|overview|status|win rate|conversion|(our|my) revenue|profile|password|dashboard)\b/i;
+  const CRM_WORDS = /\b(crm|contacts?|leads?|deals?|pipeline|tasks?|to.?dos?|follow.?ups?|overdue|lists?|e?-?mails?|newsletters?|templates?|forms?|website|reports?|compan(y|ies)|customers?|team|users?|colleagues?|admins?|access|invite|import|csv|sheet|tour|summary|overview|status|win rate|conversion|(our|my) revenue|profile|password|dashboard|automations?|workflows?|rules?)\b/i;
 
   // Greetings, thanks and the basic terms.
   function smallTalk(t) {
@@ -256,6 +298,37 @@ window.CRMAssistant = (app) => {
     };
   }
 
+
+  // "Create an automation: when a deal changes stage, email the admins" is understood here, so it works without any AI.
+  function automationFrom(t) {
+    const s = t.toLowerCase().replace(/[.!]+$/, ""), db = app.db;
+    const asks = /\b(automations?|workflows?|rules?)\b/.test(s) && /^(please |can you |could you )?(create|make|add|set up|setup|build|new|start|i want|i need)\b/.test(s);
+    const when = /^(when ?ever|when|if|every ?time|each time|as soon as|once)\b/.test(s);
+    if (!asks && !when) return null;
+    let trigger = "";
+    if (/\bstage\b|deal[^,]*\b(moves?|moved|changes?|changed|won|lost)\b/.test(s)) trigger = "deal_stage";
+    else if (/(deal)[^,]*(created|added|new)|new deal|deal is (created|added)/.test(s)) trigger = "deal_created";
+    else if (/\badded to\b|\bjoins?\b|\bmoved to (the )?list\b/.test(s) && !/\bdeal\b/.test(s)) trigger = "added_to_list";
+    else if (/\blead|\bsign ?ups?\b|enquir/.test(s)) trigger = "lead_added";
+    if (!trigger) return null;
+    const stage = trigger === "deal_stage" ? (s.match(/(?:to|is|becomes?|reaches|in|hits?) (new|qualified|meeting|proposal|won|lost)\b/) || [])[1] : "";
+    const listWord = (re) => { const m = t.match(re); return m ? m[1].replace(/^["']|["']$/g, "").trim() : ""; };
+    const actions = [];
+    if (/\b(e-?mail|mail|notify|alert|inform|tell|message|send)\b/.test(s) && !/send(s)? (an? )?task/.test(s)) {
+      const named = (db.team || []).find((p) => s.includes(p.full_name.toLowerCase().split(" ")[0]) && p.full_name.length > 2);
+      actions.push({ type: "notify", to: /\bowner\b/.test(s) ? "owner" : named && !/\badmins?\b/.test(s) ? named.email : "admins" });
+    }
+    const addList = listWord(/(?:^|[\s,;])(?:also )?add (?:the |that |this )?(?:lead|contact|them|him|her|it|person)?\s*to (?:the )?(?:list )?(.+?)(?: list)?(?=\s+(?:then|and|,)|[,;]|$)/i);
+    if (addList) actions.push({ type: "add_to_list", list: addList });
+    const tk = t.match(/(?:create|add|make|assign)(?: a| the)? (?:new )?task(?: (?:called|named|to|for))? ?(.*?)(?:\s+(?:and )?(?:assign(?:ed)?(?: it)?(?: to)?|for) ([\w.@-]+))?$/i);
+    if (tk && /\btask\b/.test(s)) actions.push({ type: "create_task", title: (tk[1] || "").replace(/^[:,"']|["',]$/g, "").trim() || "Follow up {name}", days: Number((s.match(/in (\d+) days?/) || [])[1]) || (/tomorrow/.test(s) ? 1 : 0), assignee: tk[2] || "" });
+    const st = s.match(/status (?:to|as) (\w+(?: \w+)?)/);
+    if (st) actions.push({ type: "set_status", status: st[1] });
+    if (!actions.length) return null;
+    const trigList = trigger === "added_to_list" ? listWord(/added to (?:the )?(?:list )?(.+?)(?: list)?(?=\s+(?:then|and|,)|[,;]|$)/i) : "";
+    return { trigger, stage, list: trigList, actions };
+  }
+
   // Common requests, understood here in the browser.
   function local(text) {
     const t = text.trim().replace(/[.!]+$/, "");
@@ -268,6 +341,8 @@ window.CRMAssistant = (app) => {
       const listy = /^show/i.test(m[1]) && ["contacts", "deals", "leads", "tasks", "lists", "companies"].includes(key) && app.me.role === "admin" && !/\bme\b/i.test(m[1]);
       if (key && !listy) return () => openPage(key);
     }
+    const auto = automationFrom(t);
+    if (auto) return () => run("automation", auto);
     const basic = smallTalk(t) || tasks(t);
     if (basic) return basic;
     const known = db.contacts.some((c) => { const n = app.name(c).toLowerCase(); const firm = String(c.company || "").toLowerCase(); return t.toLowerCase().includes(c.email) || (n.length > 2 && t.toLowerCase().includes(n)) || (firm.length > 2 && t.toLowerCase().includes(firm)); });
