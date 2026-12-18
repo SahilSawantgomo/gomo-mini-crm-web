@@ -36,7 +36,7 @@
   const menu = {
     crm: ["CRM", { leads: "Leads", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", reports: "Reports" }],
     marketing: ["Marketing", { connect: "Website connection", forms: "Website forms", email: "Send email", templates: "Templates" }],
-    settings: ["Settings", admin ? { profile: "My profile", gmail: "Gmail connection", users: "Users & access", activity: "Activity log" } : { profile: "My profile", gmail: "Gmail connection" }],
+    settings: ["Settings", admin ? { profile: "My profile", gmail: "Gmail connection", users: "Users & access", automations: "Automations", activity: "Activity log" } : { profile: "My profile", gmail: "Gmail connection" }],
   };
   const titles = Object.assign({ home: "Home", record: "Contact", company: "Company" }, ...Object.values(menu).map(([, pages]) => pages));
   const page = () => (titles[location.hash.slice(1)] ? location.hash.slice(1) : "home");
@@ -134,6 +134,8 @@
     saveDeal: (i) => upsert(db.deals, { ...i, value: Number(i.value) || 0 }, {}),
     saveTask: (i) => upsert(db.tasks, i, { done: false }),
     saveTemplate: (i) => upsert(db.templates, i, {}),
+    saveWorkflow: (i) => upsert((db.workflows ||= []), { ...i }, { runs: 0, active: true }),
+    deleteWorkflow: (i) => drop("workflows", (r) => r.id === i.id),
     saveForm: (i) => upsert(db.forms, { ...i, fields: i.fields.join(",") }, { active: true }),
     saveNote: (i) => db.notes.unshift({ ...i, id: i.new_id, by: me.email, at: now() }),
     saveProfile: (i) => { Object.assign(me, i); who(); },
@@ -190,6 +192,7 @@
     deals: () => (canEdit ? btn("Create deal", "deal") : ""),
     tasks: () => (canEdit ? btn("Create task", "task") : ""),
     templates: () => (canEmail ? btn("Create template", "template") : ""),
+    automations: () => btn("Create automation", "workflow"),
   };
   const contactRows = (list, listId) => list.filter((c) => found(name(c), c.email, c.company)).map((c) => `<tr>
     <td>${canEdit && !listId ? `<input type="checkbox" data-pick="${c.id}" aria-label="Select ${esc(name(c))}"${state.picked.has(c.id) ? " checked" : ""}> ` : ""}${btn(esc(name(c)), "open", c.id, "link")}</td>
@@ -341,6 +344,17 @@
       table(["Person", "Role", "Can edit", "Can email", "Active", ""], db.users.map((p) => (p.id === me.id ? `<tr><td>${esc(p.full_name)} (you)<div class="mut">${esc(p.email)}</div></td><td>${p.role}</td><td colspan="4" class="mut">Another admin can change your access</td></tr>` : `<tr><td>${esc(p.full_name)}<div class="mut">${esc(p.email)}</div></td>
         <td><select data-u="role">${options(["user", "admin"], p.role)}</select></td><td><input type="checkbox" data-u="can_edit"${p.can_edit ? " checked" : ""}></td><td><input type="checkbox" data-u="can_email"${p.can_email ? " checked" : ""}></td><td><input type="checkbox" data-u="active"${p.active ? " checked" : ""}></td>
         <td>${btn("Save", "saveUser", p.id, "btn sm")} ${btn("Remove", "delUser", p.id, "ghost sm")}</td></tr>`)), ""),
+    automations: () => {
+      const names = { lead_added: "A new lead is added", added_to_list: "A contact is added to a list", deal_created: "A deal is created", deal_stage: "A deal changes stage" };
+      const who = (v) => (v === "admins" ? "all admins" : v === "owner" ? "the owner" : person(v));
+      const describe = (a) => (a.type === "add_to_list" ? `Add to the list "${esc(db.lists.find((l) => l.id === a.list_id)?.name || "(deleted list)")}"` : a.type === "notify" ? `Email ${esc(who(a.to))}` : a.type === "create_task" ? `Create task "${esc(a.title)}" for ${esc(who(a.assignee))}${Number(a.days) ? `, due in ${a.days} day(s)` : ""}` : `Set status to ${esc(a.status)}`);
+      const rows = (db.workflows || []).filter((w) => found(w.name)).map((w) => `<tr><td>${btn(esc(w.name), "workflow", w.id, "link")}</td>
+        <td>${names[w.trigger]}${w.trigger === "deal_stage" && w.stage ? ` to <b>${esc(w.stage)}</b>` : ""}${w.trigger === "added_to_list" ? ` ${w.list_id ? `(${esc(db.lists.find((l) => l.id === w.list_id)?.name || "deleted list")})` : "(any list)"}` : ""}</td>
+        <td>${(w.actions || []).map((a) => `<div>${describe(a)}</div>`).join("")}</td><td>${w.runs || 0}${w.last_run ? `<div class="mut">${when(w.last_run)}</div>` : ""}</td>
+        <td><span class="pill ${w.active ? "good" : "no"}">${w.active ? "On" : "Off"}</span></td><td>${btn(w.active ? "Turn off" : "Turn on", "flipWorkflow", w.id, "ghost sm")} ${btn("Delete", "delWorkflow", w.id, "ghost sm")}</td></tr>`);
+      return `<div class="card highlight"><h2>Automations</h2><p class="mut">Choose what starts it and what should happen. For example: when a deal moves to Won, email the admins the amount and stage. Emails go from the CRM's Gmail. Each run is written to the Activity log.</p></div>` +
+        table(["Name", "When", "Then", "Runs", "Status", ""], rows, `<h3>No automations yet</h3><span class="mut">Create one to add new leads to a list, tell the admins when a deal changes stage, or create tasks automatically.</span>${btn("Create automation", "workflow")}`);
+    },
     activity: () => table(["When", "Who", "What", "Detail"], db.log.filter((l) => found(l.actor_email, l.action, l.detail)).map((l) => `<tr><td>${when(l.at)}</td><td>${esc(l.actor_email)}</td><td>${esc(l.action)}</td><td>${esc(readable(l.detail))}</td></tr>`), "<h3>Nothing yet</h3>"),
   };
 
@@ -367,6 +381,27 @@
     contact: (id) => {
       const c = contact(id) || { status: "Lead" };
       popup(id ? "Edit contact" : "Create contact", `<div class="two">${input("Email", "email", c.email, 'type="email" required')}${input("First name", "first_name", c.first_name)}${input("Last name", "last_name", c.last_name)}${input("Company", "company", c.company)}${input("Phone", "phone", c.phone)}${select("Status", "status", db.statuses, c.status)}${ownerSelect("Owner", c.owner)}${input("Tags, separated by commas", "tags", c.tags, 'maxlength="300"')}</div>`, "saveContact", id);
+    },
+    workflow: (id) => {
+      const w = (db.workflows || []).find((x) => x.id === id) || { trigger: "deal_stage", stage: "Won", active: true, actions: [{ type: "notify", to: "admins" }] };
+      const act = (t) => (w.actions || []).find((a) => a.type === t);
+      const L = act("add_to_list"), N = act("notify"), T = act("create_task"), S = act("set_status");
+      const people = [["admins", "All admins"], ["owner", "The owner of the deal or contact"], ...team().map((p) => [p.email, p.full_name])];
+      popup(id ? "Edit automation" : "Create automation", `${input("Name", "name", w.name, 'required maxlength="80" placeholder="Tell admins when a deal is won"')}
+        <div class="eye">When this happens</div>
+        ${select("Trigger", "trigger", [["lead_added", "A new lead is added"], ["added_to_list", "A contact is added to a list"], ["deal_created", "A deal is created"], ["deal_stage", "A deal changes stage"]], w.trigger)}
+        <div data-only="deal_stage">${select("Only when the deal moves to", "stage", db.stages, w.stage, "Any stage")}</div>
+        <div data-only="added_to_list">${select("Only for this list", "list_id", listChoices(), w.list_id, "Any list")}</div>
+        <div class="eye">Then do this</div>
+        <div class="card"><label class="check"><input type="checkbox" name="a_list"${L ? " checked" : ""}> Add the contact to a list</label>${select("List", "a_list_id", listChoices(), L?.list_id, "Choose a list")}</div>
+        <div class="card"><label class="check"><input type="checkbox" name="a_notify"${N ? " checked" : ""}> Send an email with the details (deal amount and stage, or lead details)</label>${select("Send it to", "n_to", people, N?.to || "admins")}${input("Extra note (optional)", "n_note", N?.note, 'maxlength="500"')}</div>
+        <div class="card"><label class="check"><input type="checkbox" name="a_task"${T ? " checked" : ""}> Create a task</label>${input("Task", "t_title", T?.title || "Follow up {name}", 'maxlength="200"')}<div class="two">${input("Due in days", "t_days", T?.days ?? 2, 'type="number" min="0" max="365"')}${select("Assign to", "t_who", people.filter(([v]) => v !== "admins"), T?.assignee || "owner")}</div></div>
+        <div class="card"><label class="check"><input type="checkbox" name="a_status"${S ? " checked" : ""}> Change the contact's status</label>${select("New status", "s_status", db.statuses, S?.status || "Contacted")}</div>
+        <span class="mut">You can use {deal}, {amount}, {stage}, {name}, {company} and {list} in the task title and note.</span>
+        <label class="check"><input type="checkbox" name="active"${w.active ? " checked" : ""}> Automation is on</label>`, "saveWorkflow", id);
+      const m = $("modal"), sync = () => m.querySelectorAll("[data-only]").forEach((el) => (el.hidden = el.dataset.only !== m.querySelector("[name=trigger]").value));
+      m.querySelector("[name=trigger]").addEventListener("change", sync);
+      sync();
     },
     list: (id) => popup(id ? "Rename list" : "Create list", input("List name", "name", db.lists.find((l) => l.id === id)?.name, 'required maxlength="80"'), "saveList", id),
     deal: (id, contactId = "", title = "") => {
@@ -548,6 +583,18 @@
       if (await act(() => api("admin-users", { action: "invite", ...v, can_edit: !!v.can_edit, can_email: !!v.can_email }), "Invitation sent")) close();
     } else if (kind === "saveContact" && db.contacts.some((c) => c.email === v.email.trim().toLowerCase() && c.id !== id)) {
       toast("A contact with this email already exists");
+    } else if (kind === "saveWorkflow") {
+      const actions = [];
+      if (v.a_list) actions.push({ type: "add_to_list", list_id: v.a_list_id });
+      if (v.a_notify) actions.push({ type: "notify", to: v.n_to, note: v.n_note });
+      if (v.a_task) actions.push({ type: "create_task", title: v.t_title, days: Number(v.t_days) || 0, assignee: v.t_who });
+      if (v.a_status) actions.push({ type: "set_status", status: v.s_status });
+      if (!actions.length) toast("Tick at least one thing to do");
+      else if (v.a_list && !v.a_list_id) toast("Choose the list");
+      else {
+        close();
+        await later("saveWorkflow", { id, name: v.name, trigger: v.trigger, stage: v.trigger === "deal_stage" ? v.stage : "", list_id: v.trigger === "added_to_list" ? v.list_id : "", active: !!v.active, actions }, "Automation saved");
+      }
     } else if (kind === "saveForm") {
       const fields = Object.keys(fieldNames).filter((k) => v[`field_${k}`]);
       close();
@@ -636,6 +683,9 @@
       const box = el.parentElement.previousElementSibling.querySelector("textarea");
       try { await navigator.clipboard.writeText(box.value); toast("Copied"); } catch { box.select(); toast("Press Ctrl+C or Cmd+C to copy"); }
     },
+    workflow: (id) => forms.workflow(id),
+    flipWorkflow: (id) => { const w = db.workflows.find((x) => x.id === id); later("saveWorkflow", { ...w, active: !w.active }, w.active ? "Automation turned off" : "Automation turned on"); },
+    delWorkflow: (id) => confirm("Delete this automation?") && later("deleteWorkflow", { id }, "Automation deleted"),
     delForm: (id) => confirm("Delete this form? It stops working on your website.") && later("deleteForm", { id }, "Form deleted"),
     list: (id) => forms.list(id), deal: (id) => forms.deal(id), task: () => forms.task(), template: (id) => forms.template(id),
     dealFor: (id) => forms.deal("", id), taskFor: (id) => forms.task(id),

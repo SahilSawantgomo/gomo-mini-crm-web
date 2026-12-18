@@ -3,9 +3,9 @@
 window.CRMAssistant = (app) => {
   const { $, esc } = CRM;
   const log = $("botLog");
-  const pages = { home: "Home", leads: "Leads", forms: "Website forms", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", email: "Send email", templates: "Templates", connect: "Website connection", reports: "Reports", profile: "My profile", gmail: "Gmail connection", users: "Users & access", activity: "Activity log" };
-  const ALIASES = [[/^(dash ?board|home|main|main page|start|front page)$/, "home"], [/^(leads?|enquir(y|ies)|new leads)$/, "leads"], [/^((website )?forms?|form builder)$/, "forms"], [/^(connect(ion)?|website connection|integrations?|wordpress|connector)$/, "connect"], [/^(contacts?|people|address book)$/, "contacts"], [/^(compan(y|ies)|accounts|organi[sz]ations?)$/, "companies"], [/^(deals?|pipeline|opportunit(y|ies)|sales)$/, "deals"], [/^(lists?|mailing lists?|segments?)$/, "lists"], [/^(tasks?|to.?dos?|follow.?ups?|my tasks)$/, "tasks"], [/^(send )?(e-?mails?|newsletters?|campaigns?|compose|mail)$/, "email"], [/^(e-?mail )?templates?$/, "templates"], [/^(reports?|analytics|insights|stats|statistics)$/, "reports"], [/^(my )?(profile|account|settings|my details)$/, "profile"], [/^(my )?gmail( connection)?$/, "gmail"], [/^(users?|team|users? (and|&) access|access|members)$/, "users"], [/^(activity( log)?|audit( log)?|logs?|history)$/, "activity"]];
-  const FUZZY = { dashboard: "home", home: "home", leads: "leads", forms: "forms", connection: "connect", contacts: "contacts", companies: "companies", deals: "deals", pipeline: "deals", lists: "lists", tasks: "tasks", email: "email", emails: "email", newsletter: "email", templates: "templates", reports: "reports", analytics: "reports", profile: "profile", gmail: "gmail", users: "users", activity: "activity" };
+  const pages = { home: "Home", leads: "Leads", forms: "Website forms", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", email: "Send email", templates: "Templates", connect: "Website connection", reports: "Reports", profile: "My profile", gmail: "Gmail connection", users: "Users & access", activity: "Activity log", automations: "Automations" };
+  const ALIASES = [[/^(dash ?board|home|main|main page|start|front page)$/, "home"], [/^(leads?|enquir(y|ies)|new leads)$/, "leads"], [/^((website )?forms?|form builder)$/, "forms"], [/^(connect(ion)?|website connection|integrations?|wordpress|connector)$/, "connect"], [/^(contacts?|people|address book)$/, "contacts"], [/^(compan(y|ies)|accounts|organi[sz]ations?)$/, "companies"], [/^(deals?|pipeline|opportunit(y|ies)|sales)$/, "deals"], [/^(lists?|mailing lists?|segments?)$/, "lists"], [/^(tasks?|to.?dos?|follow.?ups?|my tasks)$/, "tasks"], [/^(send )?(e-?mails?|newsletters?|campaigns?|compose|mail)$/, "email"], [/^(e-?mail )?templates?$/, "templates"], [/^(reports?|analytics|insights|stats|statistics)$/, "reports"], [/^(my )?(profile|account|settings|my details)$/, "profile"], [/^(my )?gmail( connection)?$/, "gmail"], [/^(users?|team|users? (and|&) access|access|members)$/, "users"], [/^(automations?|workflows?|rules|automation rules)$/, "automations"], [/^(activity( log)?|audit( log)?|logs?|history)$/, "activity"]];
+  const FUZZY = { automations: "automations", automation: "automations", workflows: "automations", dashboard: "home", home: "home", leads: "leads", forms: "forms", connection: "connect", contacts: "contacts", companies: "companies", deals: "deals", pipeline: "deals", lists: "lists", tasks: "tasks", email: "email", emails: "email", newsletter: "email", templates: "templates", reports: "reports", analytics: "reports", profile: "profile", gmail: "gmail", users: "users", activity: "activity" };
   const dist = (a, b) => { const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]); for (let j = 1; j <= b.length; j++) d[0][j] = j; for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); return d[a.length][b.length]; };
   const pageFor = (w) => {
     const x = String(w || "").toLowerCase().replace(/[^a-z0-9&' ]+/g, "").trim();
@@ -47,7 +47,7 @@ window.CRMAssistant = (app) => {
     return w ? app.db.contacts.find((c) => c.email === w) || app.db.contacts.find((c) => app.name(c).toLowerCase().includes(w)) : null;
   };
   // Shows what will happen and waits for a yes. One or several saves can follow a single yes.
-  const confirmCalls = (summary, calls, page) => {
+  const confirmCalls = (summary, calls, page, finished) => {
     if (!app.canEdit) return say("You have view access only, so I cannot change records.");
     const ticket = (pending = {});
     say(summary, false, [["Yes, do it", async () => {
@@ -56,11 +56,12 @@ window.CRMAssistant = (app) => {
       try {
         for (const [action, input] of calls) await app.api(action, input);
         await app.reload();
-        say(calls.length > 1 ? `Done, all ${calls.length} changes are saved.` : "Done.", false, page ? [[`Open ${pages[page]}`, () => go(page)]] : []);
+        say(finished || (calls.length > 1 ? `Done, all ${calls.length} changes are saved.` : "Done."), false, page ? [[`Open ${pages[page]}`, () => go(page)]] : []);
       } catch (e) { say(e.message); }
     }], ["Cancel", () => { if (pending === ticket) { pending = null; say("Cancelled."); } }]]);
   };
   const confirmThen = (summary, action, input, page) => confirmCalls(summary, [[action, input]], page);
+  const teamBy = (words) => { const w = lower(words); if (!w) return null; if (["me", "myself", "my"].includes(w)) return { email: app.me.email, full_name: "you", self: true }; const t = app.db.team || []; return t.find((p) => lower(p.email) === w) || t.find((p) => lower(p.full_name) === w) || t.find((p) => lower(p.full_name).split(" ")[0] === w) || t.find((p) => lower(p.full_name).includes(w) || lower(p.email).split("@")[0] === w) || null; };
   const lower = (x) => String(x || "").trim().toLowerCase();
   const stageOf = (w) => app.db.stages.find((s) => lower(s) === lower(w));
   const statusOf = (w) => app.db.statuses.find((s) => lower(s) === lower(w));
@@ -86,8 +87,10 @@ window.CRMAssistant = (app) => {
     }
     if (action === "task") {
       if (!a.title) return { say: "What is the task?" };
-      const c = person(a.contact);
-      return { summary: `Add task "${a.title}"${a.due ? ` due ${a.due}` : ""}${c ? ` for ${app.name(c)}` : ""}?`, calls: [["saveTask", { title: a.title, due: a.due || "", contact_id: c?.id || "" }]], page: "tasks" };
+      const c = person(a.contact), who = a.assignee ? teamBy(a.assignee) : { email: app.me.email, full_name: "you", self: true };
+      if (a.assignee && !who) return { say: `I could not find a team member called "${a.assignee}". Your team: ${(app.db.team || []).map((p) => p.full_name).join(", ")}.` };
+      return { summary: `Add task "${a.title}"${a.due ? ` due ${a.due}` : ""}${c ? ` for ${app.name(c)}` : ""}, assigned to ${who.self ? "you" : who.full_name}? ${who.self ? "You" : "They"} will get an email.`, calls: [["saveTask", { title: a.title, due: a.due || "", contact_id: c?.id || "", owner: who.email }]], page: "tasks",
+        done: `Done. The task "${a.title}" is created and assigned to ${who.self ? "you" : who.full_name}. ${who.self ? "You" : "They"} will get an email about it.` };
     }
     if (action === "list") return a.name ? { summary: `Create a list called "${a.name}"?`, calls: [["saveList", { name: a.name }]], page: "lists" } : { say: "What should the list be called?" };
     if (action === "move_deal") {
@@ -131,13 +134,13 @@ window.CRMAssistant = (app) => {
   }
 
   const openPage = (key, reply = "") => {
-    if ((key === "users" || key === "activity") && app.me.role !== "admin") return say("Only admins can open that page.");
+    if ((key === "users" || key === "activity" || key === "automations") && app.me.role !== "admin") return say("Only admins can open that page.");
     go(key);
     say(reply || `Opened ${pages[key]}.`);
   };
   const run = (action, a = {}, reply = "") => {
     const pr = prepare(action, a);
-    if (pr) return pr.say ? say(pr.say) : confirmCalls(pr.summary, pr.calls, pr.page);
+    if (pr) return pr.say ? say(pr.say) : confirmCalls(pr.summary, pr.calls, pr.page, pr.done);
     if (action === "draft" && app.canEmail) {
       Object.assign(app.state.draft, { subject: String(a.subject || ""), body: String(a.body || "") });
       go("email");
@@ -293,7 +296,19 @@ window.CRMAssistant = (app) => {
       return () => run("contact", { email: m[2], first_name, last_name: rest.join(" "), company: m[3] });
     }
     if ((m = t.match(/^(?:add|create|new) (?:a )?deal (.+?)(?: for (.+?))?(?: (?:worth|value) ([\d\s,.]+))?$/i))) return () => run("deal", { title: m[1], contact: m[2], value: (m[3] || "").replace(/[\s,]/g, "") });
-    if ((m = t.match(/^(?:add|create|new) (?:a )?task (.+?)(?: (?:on |due |by )?(today|tomorrow|\d{4}-\d{2}-\d{2}))?$/i))) return () => run("task", { title: m[1], due: m[2] ? day(m[2]) : "" });
+    if ((m = t.match(/^(?:add|create|new|make|assign) (?:a |the )?(?:new )?task (?:for|to) (.+?) (?:to |:|-)\s*(.+)$/i)) && teamBy(m[1])) {
+      let title = m[2], due = "", dm = title.match(/^(.*?)(?: (?:on |due |by )?(today|tomorrow|\d{4}-\d{2}-\d{2}))$/i);
+      if (dm) [, title, due] = dm;
+      return () => run("task", { title, due: due ? day(due) : "", assignee: m[1] });
+    }
+    if ((m = t.match(/^(?:add|create|new|make) (?:a |the )?(?:new )?task (.+)$/i))) {
+      let title = m[1], due = "", assignee = "", x;
+      for (let i = 0; i < 2; i++) {
+        if ((x = title.match(/^(.*?)(?: (?:on |due |by )?(today|tomorrow|\d{4}-\d{2}-\d{2}))$/i))) { title = x[1]; due = due || x[2]; }
+        if (!assignee && (x = title.match(/^(.*?) (?:and )?(?:assign(?:ed)?(?: it)?(?: to)?|give(?: it)? to|for) (.+)$/i)) && teamBy(x[2])) { title = x[1]; assignee = x[2]; }
+      }
+      return () => run("task", { title, due: due ? day(due) : "", assignee });
+    }
     if ((m = t.match(/^(?:add|create|new) (?:a )?list (?:called |named )?(.+)$/i))) return () => run("list", { name: m[1] });
     if ((m = t.match(/^(?:move|set|change|mark) (?:the )?deal (.+?) (?:to|as|stage) (\w+)$/i)) && stageOf(m[2])) return () => run("move_deal", { deal: m[1], stage: m[2] });
     if ((m = t.match(/^(?:add|write|log) (?:a )?(note|call|meeting)? ?(?:to|for|on) (.+?)\s*[:,-]\s+(.+)$/i))) return () => run("note", { contact: m[2], text: m[3], kind: m[1] });
