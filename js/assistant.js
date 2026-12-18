@@ -3,7 +3,9 @@
 window.CRMAssistant = (app) => {
   const { $, esc } = CRM;
   const log = $("botLog");
-  const pages = { home: "Home", leads: "Leads", forms: "Website forms", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", email: "Send email", templates: "Templates", connect: "Website connection", reports: "Reports" };
+  const pages = { home: "Home", leads: "Leads", forms: "Website forms", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", email: "Send email", templates: "Templates", connect: "Website connection", reports: "Reports", profile: "My profile", gmail: "Gmail connection", users: "Users & access", activity: "Activity log" };
+  const ALIASES = [[/^(dash ?board|home|main|main page|start|front page)$/, "home"], [/^(leads?|enquir(y|ies)|new leads)$/, "leads"], [/^((website )?forms?|form builder)$/, "forms"], [/^(connect(ion)?|website connection|integrations?|wordpress|connector)$/, "connect"], [/^(contacts?|people|address book)$/, "contacts"], [/^(compan(y|ies)|accounts|organi[sz]ations?)$/, "companies"], [/^(deals?|pipeline|opportunit(y|ies)|sales)$/, "deals"], [/^(lists?|mailing lists?|segments?)$/, "lists"], [/^(tasks?|to.?dos?|follow.?ups?|my tasks)$/, "tasks"], [/^(send )?(e-?mails?|newsletters?|campaigns?|compose|mail)$/, "email"], [/^(e-?mail )?templates?$/, "templates"], [/^(reports?|analytics|insights|stats|statistics)$/, "reports"], [/^(my )?(profile|account|settings|my details)$/, "profile"], [/^(my )?gmail( connection)?$/, "gmail"], [/^(users?|team|users? (and|&) access|access|members)$/, "users"], [/^(activity( log)?|audit( log)?|logs?|history)$/, "activity"]];
+  const pageFor = (w) => { const x = String(w || "").toLowerCase().trim(); if (pages[x]) return x; const hit = ALIASES.find(([re]) => re.test(x)); return hit ? hit[1] : ""; };
   const examples = ["My tasks", "Summary", "Move deal Kestrel to Won", "Add task Call Anna tomorrow"];
   const adminExamples = ["My tasks", "Show open deals", "Which tasks are overdue", "What is our win rate"];
   let pending = null, spokeLast = false;
@@ -118,6 +120,11 @@ window.CRMAssistant = (app) => {
     return null;
   }
 
+  const openPage = (key, reply = "") => {
+    if ((key === "users" || key === "activity") && app.me.role !== "admin") return say("Only admins can open that page.");
+    go(key);
+    say(reply || `Opened ${pages[key]}.`);
+  };
   const run = (action, a = {}, reply = "") => {
     const pr = prepare(action, a);
     if (pr) return pr.say ? say(pr.say) : confirmCalls(pr.summary, pr.calls, pr.page);
@@ -127,7 +134,7 @@ window.CRMAssistant = (app) => {
       app.redraw();
       return say("I put a draft on the Send email page. Check it, choose a list and send it yourself.");
     }
-    if (action === "open" && pages[a.page]) { go(a.page); return say(reply || `Opened ${pages[a.page]}.`); }
+    if (action === "open" && pageFor(a.page)) return openPage(pageFor(a.page), reply);
     return say(reply || "I did not get that. Try one of these.", false, offer());
   };
   // Several things in one sentence: one list, one yes.
@@ -242,6 +249,12 @@ window.CRMAssistant = (app) => {
     let m;
     const db = app.db;
     if (/\btour\b/i.test(t)) return () => app.startTour();
+    // "open dashboard for me", "take me to deals", "go to the reports page"
+    if ((m = t.match(/^(?:(?:please|kindly|can you|could you|would you|will you|hey|ok|okay)\s+)*(open|go to|goto|take me to|bring me to|navigate to|switch to|launch|bring up|visit|show me|show)\s+(?:up\s+)?(?:to\s+)?(?:the |my |our |a )?(.+?)(?:\s+(?:page|tab|section|screen|view|menu))?(?:\s+(?:for me|please|now|again))*$/i))) {
+      const key = pageFor(m[2]);
+      const listy = /^show/i.test(m[1]) && ["contacts", "deals", "leads", "tasks", "lists", "companies"].includes(key) && app.me.role === "admin" && !/\bme\b/i.test(m[1]);
+      if (key && !listy) return () => openPage(key);
+    }
     const basic = smallTalk(t) || tasks(t);
     if (basic) return basic;
     const known = db.contacts.some((c) => { const n = app.name(c).toLowerCase(); const firm = String(c.company || "").toLowerCase(); return t.toLowerCase().includes(c.email) || (n.length > 2 && t.toLowerCase().includes(n)) || (firm.length > 2 && t.toLowerCase().includes(firm)); });
