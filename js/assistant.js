@@ -5,7 +5,17 @@ window.CRMAssistant = (app) => {
   const log = $("botLog");
   const pages = { home: "Home", leads: "Leads", forms: "Website forms", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", email: "Send email", templates: "Templates", connect: "Website connection", reports: "Reports", profile: "My profile", gmail: "Gmail connection", users: "Users & access", activity: "Activity log" };
   const ALIASES = [[/^(dash ?board|home|main|main page|start|front page)$/, "home"], [/^(leads?|enquir(y|ies)|new leads)$/, "leads"], [/^((website )?forms?|form builder)$/, "forms"], [/^(connect(ion)?|website connection|integrations?|wordpress|connector)$/, "connect"], [/^(contacts?|people|address book)$/, "contacts"], [/^(compan(y|ies)|accounts|organi[sz]ations?)$/, "companies"], [/^(deals?|pipeline|opportunit(y|ies)|sales)$/, "deals"], [/^(lists?|mailing lists?|segments?)$/, "lists"], [/^(tasks?|to.?dos?|follow.?ups?|my tasks)$/, "tasks"], [/^(send )?(e-?mails?|newsletters?|campaigns?|compose|mail)$/, "email"], [/^(e-?mail )?templates?$/, "templates"], [/^(reports?|analytics|insights|stats|statistics)$/, "reports"], [/^(my )?(profile|account|settings|my details)$/, "profile"], [/^(my )?gmail( connection)?$/, "gmail"], [/^(users?|team|users? (and|&) access|access|members)$/, "users"], [/^(activity( log)?|audit( log)?|logs?|history)$/, "activity"]];
-  const pageFor = (w) => { const x = String(w || "").toLowerCase().trim(); if (pages[x]) return x; const hit = ALIASES.find(([re]) => re.test(x)); return hit ? hit[1] : ""; };
+  const FUZZY = { dashboard: "home", home: "home", leads: "leads", forms: "forms", connection: "connect", contacts: "contacts", companies: "companies", deals: "deals", pipeline: "deals", lists: "lists", tasks: "tasks", email: "email", emails: "email", newsletter: "email", templates: "templates", reports: "reports", analytics: "reports", profile: "profile", gmail: "gmail", users: "users", activity: "activity" };
+  const dist = (a, b) => { const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]); for (let j = 1; j <= b.length; j++) d[0][j] = j; for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); return d[a.length][b.length]; };
+  const pageFor = (w) => {
+    const x = String(w || "").toLowerCase().replace(/[^a-z0-9&' ]+/g, "").trim();
+    if (pages[x]) return x;
+    const hit = ALIASES.find(([re]) => re.test(x));
+    if (hit) return hit[1];
+    if (x.length < 4 || x.split(" ").length > 2) return "";
+    const best = Object.entries(FUZZY).map(([k, v]) => [dist(x.replace(/ /g, ""), k), v]).sort((a, b) => a[0] - b[0])[0];
+    return best && best[0] <= (x.length > 6 ? 2 : 1) ? best[1] : "";
+  };
   const examples = ["My tasks", "Summary", "Move deal Kestrel to Won", "Add task Call Anna tomorrow"];
   const adminExamples = ["My tasks", "Show open deals", "Which tasks are overdue", "What is our win rate"];
   let pending = null, spokeLast = false;
