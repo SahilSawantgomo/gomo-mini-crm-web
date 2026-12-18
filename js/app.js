@@ -34,7 +34,7 @@
     settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
   };
   const menu = {
-    crm: ["CRM", { leads: "Leads", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", reports: "Reports" }],
+    crm: ["CRM", { leads: "Leads", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", agent: "Agent", reports: "Reports" }],
     marketing: ["Marketing", { connect: "Website connection", forms: "Website forms", email: "Send email", templates: "Templates" }],
     settings: ["Settings", admin ? { profile: "My profile", gmail: "Gmail connection", users: "Users & access", automations: "Automations", activity: "Activity log" } : { profile: "My profile", gmail: "Gmail connection" }],
   };
@@ -193,6 +193,7 @@
     tasks: () => (canEdit ? btn("Create task", "task") : ""),
     templates: () => (canEmail ? btn("Create template", "template") : ""),
     automations: () => btn("Create automation", "workflow"),
+    agent: () => (admin ? btn("Run all jobs now", "agentRunAll", "", "ghost") : ""),
   };
   const contactRows = (list, listId) => list.filter((c) => found(name(c), c.email, c.company)).map((c) => `<tr>
     <td>${canEdit && !listId ? `<input type="checkbox" data-pick="${c.id}" aria-label="Select ${esc(name(c))}"${state.picked.has(c.id) ? " checked" : ""}> ` : ""}${btn(esc(name(c)), "open", c.id, "link")}</td>
@@ -309,13 +310,13 @@
     email: () => {
       if (!canEmail) return '<div class="card">You do not have email permission.</div>';
       const d = state.draft, list = d.list_id ? members(d.list_id) : [];
-      return `<form class="card" data-form="send"><div><a href="#templates">Browse ready-made templates</a></div><div class="mut">Sends from <b>${esc(db.gmail)}</b> · ${db.quota} emails left today</div>
+      return `<form class="card" data-form="send"><div><a href="#templates">Browse ready-made templates</a></div><div class="mut">${ownMail() ? `Sends from <b>your own Gmail, ${esc(me.email)}</b> · ${CRM.gmail.valid() ? "connected" : "you will be asked to connect it when you press Send"}` : `Sends from <b>${esc(db.gmail)}</b> · ${db.quota} emails left today`}</div>
         <div class="two">${select("Send to list", "list_id", listChoices(), d.list_id, "Choose a list")}${select("Start from a template", "template", db.templates.map((t) => [t.id, t.name]), "", "None")}</div>
         ${input("Subject", "subject", d.subject, 'maxlength="200" required')}
         <label>Message<textarea name="body" rows="9" maxlength="10000" required>${esc(d.body)}</textarea></label>
         <span class="mut">Use {first_name}, {last_name} or {company}. An unsubscribe link is added. Up to 50 per click; click again for the next 50.</span>
         <div class="bar"><button class="ghost" name="test" value="1">Send test to me</button><button class="btn">Send to ${list.filter((c) => !c.do_not_email).length} contacts</button></div>
-        <div class="bar"><label>Or send later<input type="datetime-local" name="at"></label><button class="ghost" name="schedule" value="1">Schedule</button></div><span class="mut">Scheduled emails go out within an hour of the time you pick, in batches of 50 per hour.</span></form>
+        ${ownMail() ? '<span class="mut">Emails go from your own Gmail. Scheduling is only available to the CRM owner.</span>' : '<div class="bar"><label>Or send later<input type="datetime-local" name="at"></label><button class="ghost" name="schedule" value="1">Schedule</button></div><span class="mut">Scheduled emails go out within an hour of the time you pick, in batches of 50 per hour.</span>'}</form>
         ${(db.scheduled || []).length ? `<div class="card"><h2>Scheduled</h2>${db.scheduled.map((x) => `<div class="line"><span>${esc(x.subject)} · ${esc(db.lists.find((l) => l.id === x.list_id)?.name)}</span><span><span class="mut">${when(x.at)} · ${x.sent} sent</span> ${btn("Cancel", "cancelMail", x.id, "ghost sm")}</span></div>`).join("")}</div>` : ""}`;
     },
     templates: () => `<h2>My templates</h2>${table(["Template", "Subject", ""], db.templates.filter((t) => found(t.name, t.subject)).map((t) => `<tr><td>${btn(esc(t.name), "template", t.id, "link")}</td><td>${esc(t.subject)}</td><td>${canEmail ? btn("Delete", "delTemplate", t.id, "ghost sm") : ""}</td></tr>`), "<h3>No templates</h3><span class=\"mut\">Save emails you send often.</span>")}
@@ -332,18 +333,45 @@
       const chart = (title, items) => { const max = Math.max(1, ...items.map(([, n]) => n)); return `<div class="card"><h2>${title}</h2>${items.map(([label, n]) => `<div class="row"><span>${label}</span><span>${n ? `<div class="fill" style="width:${(n / max) * 100}%"></div>` : ""}</span><span>${n}</span></div>`).join("")}</div>`; };
       const block = (title, rows, empty) => `<div class="card"><h2>${title}</h2>${rows.join("") || `<p class="mut">${empty}</p>`}</div>`;
       const line = (left, right) => `<div class="line"><span>${left}</span><span class="mut">${right}</span></div>`;
-      return `<h2>${esc(greeting())}</h2><p class="mut">Here is everything in your CRM today.</p><div class="card motto"><div class="eye">Team motivation</div><p id="motto">${esc(motto())}</p></div>${db.requests?.length ? `<div class="card bar"><b>${db.requests.length} person(s) asked for access</b><a class="btn sm" href="#users">Review</a></div>` : ""}
+      return `<h2>${esc(greeting())}</h2><p class="mut">Here is everything in your CRM today.</p><div class="card motto"><div class="eye">Team motivation</div><p id="motto">${esc(motto())}</p></div>${db.requests?.length ? `<div class="card bar"><b>${db.requests.length} person(s) asked for access</b><a class="btn sm" href="#users">Review</a></div>` : ""}${(db.agent?.inbox || []).filter((i) => i.status === "pending").length ? `<div class="card bar highlight"><b>Your agent has ${db.agent.inbox.filter((i) => i.status === "pending").length} thing(s) ready for your yes</b><a class="btn sm" href="#agent">Open agent</a></div>` : ""}
         <div class="grid">${kpi("Contacts", db.contacts.length, `${companies} companies`, "contacts")}${kpi("Leads", count("Lead"), `${count("Customer")} customers`, "leads")}${kpi("Open deals", open.length, `value ${sum(open)}`, "deals")}${kpi("Won deals", won.length, `value ${sum(won)}`, "deals")}${kpi("Lists", db.lists.length, "for email", "lists")}${kpi("Emails sent", db.emails.length, `${db.quota} left today`, "email")}${kpi("Tasks due", due.filter((t) => t.due && t.due <= today).length, `${due.length} open in total`, "tasks")}</div>
         <div class="grid wide">${chart("Deals by stage", db.stages.map((s) => [s, db.deals.filter((d) => d.stage === s).length]))}${chart("Contacts by status", db.statuses.map((s) => [s, count(s)]))}
         ${block("Next tasks", due.slice(0, 5).map((t) => line(esc(t.title), esc(t.due || "no date"))), "No open tasks.")}
         ${block("Newest contacts", db.contacts.slice(-5).reverse().map((c) => line(btn(esc(name(c)), "open", c.id, "link"), esc(c.company))), "No contacts yet. Import a sheet to begin.")}
         ${block("Recent emails", db.emails.slice(0, 5).map((m) => line(esc(m.subject), esc(name(contact(m.contact_id))))), "Nothing sent yet.")}</div>`;
     },
-    gmail: () => `<div class="card"><span class="pill good">Connected</span><h3>${esc(db.gmail)}</h3><p>All CRM emails are sent from this Gmail account. Replies go to the person who pressed Send.</p><p class="mut">${db.quota} emails left today. The CRM can send email only; it cannot read your inbox.</p>${canEmail ? btn("Send me a test email", "testMail") : ""}</div>`,
+    gmail: () => (ownMail()
+      ? `<div class="card"><span class="pill ${CRM.gmail.valid() ? "good" : "no"}">${CRM.gmail.valid() ? "Connected" : "Not connected"}</span><h3>${esc(me.email)}</h3><p>Your emails are sent from <b>your own Gmail</b>, never from anyone else's. Press Connect, sign in to Google with this address and allow the CRM to send email. Replies come straight to your inbox.</p><p class="mut">The CRM can only send email on your behalf. It cannot read your inbox. The connection lasts until you close this tab or sign out.</p>
+        ${canEmail ? `<div class="bar">${CRM.gmail.valid() ? btn("Send me a test email", "testMail") + btn("Disconnect", "disconnectGmail", "", "ghost") : btn("Connect my Gmail", "connectGmail")}</div>` : '<p class="mut">You do not have email permission. Ask an admin.</p>'}</div>`
+      : `<div class="card"><span class="pill good">Owner mailbox</span><h3>${esc(db.gmail)}</h3><p>This mailbox belongs to you, the CRM owner. <b>Nobody else can send from it.</b> Every other person connects their own Gmail before they can send email, and their emails go from their own address.</p><p class="mut">System messages (invitations, password resets, task and automation notices, the agent's briefings) are sent by the CRM from this account. ${db.quota} emails left today.</p>${canEmail ? btn("Send me a test email", "testMail") : ""}</div>`),
     users: () => (db.requests?.length ? `<div class="card highlight"><h2>Access requests (${db.requests.length})</h2>${db.requests.map((r) => `<div class="line"><span>${esc(r.full_name)} · ${esc(r.email)}</span><span>${btn("Approve", "approve", r.id, "btn sm")} ${btn("Dismiss", "dismiss", r.id, "ghost sm")}</span></div>`).join("")}</div>` : "") + `<form class="card" data-form="invite"><div class="eye">Invite someone</div><div class="two">${input("Name", "full_name", "", "required")}${input("Email", "email", "", 'type="email" required')}${select("Role", "role", [["user", "User"], ["admin", "Admin"]], "user")}</div><label class="check"><input type="checkbox" name="can_edit"> Can add and edit</label><label class="check"><input type="checkbox" name="can_email"> Can send email</label><button class="btn">Send invitation</button></form><p></p>` +
       table(["Person", "Role", "Can edit", "Can email", "Active", ""], db.users.map((p) => (p.id === me.id ? `<tr><td>${esc(p.full_name)} (you)<div class="mut">${esc(p.email)}</div></td><td>${p.role}</td><td colspan="4" class="mut">Another admin can change your access</td></tr>` : `<tr><td>${esc(p.full_name)}<div class="mut">${esc(p.email)}</div></td>
         <td><select data-u="role">${options(["user", "admin"], p.role)}</select></td><td><input type="checkbox" data-u="can_edit"${p.can_edit ? " checked" : ""}></td><td><input type="checkbox" data-u="can_email"${p.can_email ? " checked" : ""}></td><td><input type="checkbox" data-u="active"${p.active ? " checked" : ""}></td>
         <td>${btn("Save", "saveUser", p.id, "btn sm")} ${btn("Remove", "delUser", p.id, "ghost sm")}</td></tr>`)), ""),
+    agent: () => {
+      const ag = db.agent || { jobs: [], inbox: [] };
+      const pending = ag.inbox.filter((i) => i.status === "pending");
+      const past = ag.inbox.filter((i) => i.status !== "pending").slice(0, 25);
+      const kinds = { followup: "Follow-up", task: "Task", assign: "Lead owner", merge: "Merge duplicates" };
+      const person2 = (e) => (e ? person(e) : "everyone");
+      const item = (i) => `<div class="line agent-item"><span><span class="pill">${kinds[i.kind] || i.kind}</span> <b>${esc(i.title)}</b><div class="mut">${esc(i.detail)}${i.detail ? " · " : ""}for ${esc(person2(i.for_email))} · ${when(i.created_at)}</div></span>
+        <span>${canEdit ? btn(i.kind === "merge" ? "Merge" : i.draft && canEmail ? "Create task and write email" : "Approve", "agentApprove", i.id, "btn sm") : ""} ${btn("Dismiss", "agentDismiss", i.id, "ghost sm")}</span></div>`;
+      const done = (i) => `<div class="line"><span>${esc(i.title)}</span><span class="mut">${i.status === "dismissed" ? "Dismissed" : /autopilot/.test(i.by) ? "Done by the agent (autopilot)" : `Approved by ${esc(person2(i.by))}`} · ${when(i.at || i.created_at)}</span></div>`;
+      const batch = pending.filter((i) => i.kind !== "merge" && !i.draft).length;
+      const inbox = `<div class="card"><h2>Inbox${pending.length ? ` (${pending.length})` : ""}</h2><p class="mut">What the agent prepared and wants your yes on. Nothing here has been sent to a customer.</p>
+        ${pending.map(item).join("") || '<p class="mut">All clear. The agent has nothing waiting for you.</p>'}
+        ${canEdit && batch > 1 ? `<div class="bar">${btn(`Approve all ${batch} tasks and owners`, "agentApproveAll", "", "ghost")}</div>` : ""}</div>`;
+      const mode = (j) => (!j.active ? "off" : j.auto ? "auto" : "ask");
+      const jobs = admin ? `<div class="card"><h2>Jobs</h2><p class="mut">Off, Ask first (suggestions wait in the Inbox) or Autopilot (the agent just does it). Autopilot only does internal work: tasks, owners, briefings. Emails to customers always wait for you.</p>
+        <div class="scroll"><table><thead><tr><th>Job</th><th>Mode</th><th>Setting</th><th>Last run</th><th></th></tr></thead><tbody>${ag.jobs.map((j) => `<tr><td><b>${esc(j.title)}</b><div class="mut">${esc(j.about)}</div></td>
+          <td><select data-j="mode" style="min-width:8.5rem">${options([["off", "Off"], ["ask", "Ask first"], ...(j.canAuto ? [["auto", "Autopilot"]] : [])], mode(j))}</select></td>
+          <td>${j.unit ? `<input data-j="param" type="number" min="0" max="365" value="${esc(j.param)}" style="width:5rem"> <span class="mut">${esc(j.unit)}</span>` : '<span class="mut">none</span>'}</td>
+          <td>${j.last_run ? `${when(j.last_run)}<div class="mut">${esc(j.last_result)}</div>` : '<span class="mut">never</span>'}</td>
+          <td>${btn("Save", "agentSave", j.job, "btn sm")} ${btn("Run now", "agentRunJob", j.job, "ghost sm")}</td></tr>`).join("")}</tbody></table></div></div>` : "";
+      return `<div class="card highlight"><h2>Your agent</h2><p class="mut">It works in the background every hour: it finds leads without an owner, deals that went quiet or past their date, duplicates, and emails you a daily briefing and a weekly report. It never emails customers or deletes anything on its own.</p>
+        ${admin ? `<div class="bar">${btn("Full autopilot", "agentFull")}${btn("Run all jobs now", "agentRunAll", "", "ghost")}</div><span class="mut">Full autopilot turns every job on, lets the safe ones act by themselves, and keeps duplicate merges and customer emails for your approval.</span>` : ""}</div>
+        ${inbox}${jobs}${past.length ? `<div class="card"><h2>What the agent did</h2>${past.map(done).join("")}</div>` : ""}`;
+    },
     automations: () => {
       const names = { lead_added: "A new lead is added", added_to_list: "A contact is added to a list", deal_created: "A deal is created", deal_stage: "A deal changes stage" };
       const who = (v) => (v === "admins" ? "all admins" : v === "owner" ? "the owner" : person(v));
@@ -521,6 +549,20 @@
       return false;
     }
   }
+  /** Everyone except the CRM owner sends from their own Gmail, in their own browser. */
+  const ownMail = () => !sandbox && !me.owner;
+  if (ownMail()) CRM.gmail.warm().catch(() => {});
+  const fromAddr = () => (ownMail() ? me.email : db.gmail);
+  async function sendOwn({ list_id, contact_id, subject, body, test }) {
+    await CRM.gmail.ensure(me.email); // opens Google's window first, while the click is fresh
+    const plan = await api("prepareSend", { list_id, contact_id, subject, body, test });
+    if (!plan.messages.length) throw new Error("Nobody to email");
+    const r = await CRM.gmail.send(plan.messages);
+    const ids = r.sent.filter(Boolean);
+    if (ids.length || (test && r.sent.length)) await api("recordSent", { contact_ids: ids, subject, test: !!test });
+    if (r.error) throw new Error(r.sent.length ? `Sent ${r.sent.length}, then stopped: ${r.error}` : r.error);
+    return { sent: r.sent.length, left: plan.left, skipped: plan.skipped };
+  }
   const sent = (r) => `Sent ${r.sent}${r.left ? `, ${r.left} still to send` : ""}${r.skipped ? `, ${r.skipped} skipped` : ""}`;
 
   /* ---------- events ---------- */
@@ -557,6 +599,7 @@
     } else if (kind === "send") {
       const test = button?.name === "test";
       const n = members(v.list_id).filter((c) => !c.do_not_email).length;
+      if (button?.name === "schedule" && ownMail()) { toast("Scheduling uses the owner's mailbox. Press Send to send now from your own Gmail."); button.disabled = false; return; }
       if (button?.name === "schedule") {
         const at = v.at ? new Date(v.at) : null;
         if (!v.list_id) toast("Choose a list first");
@@ -565,11 +608,13 @@
         button.disabled = false;
         return;
       }
-      if (test) await act(() => api("send", { test: true, subject: v.subject, body: v.body }), "Test email sent to you");
+      if (test && ownMail()) await act(() => sendOwn({ test: true, subject: v.subject, body: v.body }), "Test email sent to you");
+      else if (ownMail() && v.list_id) { if (confirm(`Send this email to ${Math.min(n, 50)} contact(s) from ${me.email}?`)) await act(() => sendOwn({ list_id: v.list_id, subject: v.subject, body: v.body }), sent); }
+      else if (test) await act(() => api("send", { test: true, subject: v.subject, body: v.body }), "Test email sent to you");
       else if (!v.list_id) toast("Choose a list first");
-      else if (sandbox || confirm(`Send this email to ${Math.min(n, 50)} contact(s) from ${db.gmail}?`)) await act(() => api("send", { list_id: v.list_id, subject: v.subject, body: v.body }), sent);
+      else if (sandbox || confirm(`Send this email to ${Math.min(n, 50)} contact(s) from ${fromAddr()}?`)) await act(() => api("send", { list_id: v.list_id, subject: v.subject, body: v.body }), sent);
     } else if (kind === "one") {
-      if (await act(() => api("send", { contact_id: id, subject: v.subject, body: v.body }), sent)) close();
+      if (await act(() => (ownMail() ? sendOwn({ contact_id: id, subject: v.subject, body: v.body }) : api("send", { contact_id: id, subject: v.subject, body: v.body })), sent)) close();
     } else if (kind === "note") {
       state.note.text = "";
       document.activeElement?.blur();
@@ -683,6 +728,37 @@
       const box = el.parentElement.previousElementSibling.querySelector("textarea");
       try { await navigator.clipboard.writeText(box.value); toast("Copied"); } catch { box.select(); toast("Press Ctrl+C or Cmd+C to copy"); }
     },
+    agentApprove: async (id) => {
+      const it = (db.agent?.inbox || []).find((x) => x.id === id);
+      const ok = await act(() => api("agentDecide", { id, decision: "approve" }), it?.kind === "merge" ? "Merged" : "Done");
+      if (ok && it?.draft && canEmail) {
+        const c = contact(it.draft.contact_id);
+        if (c) {
+          popup(`Email ${esc(name(c))}`, `<div class="mut">From ${esc(fromAddr())} to ${esc(c.email)}. Read it, change it, then press Send.</div>${input("Subject", "subject", it.draft.subject, "required")}<label>Message<textarea name="body" rows="8" required>${esc(it.draft.body)}</textarea></label>`, "one", c.id);
+          $("modal").querySelector(".btn").textContent = "Send";
+        }
+      }
+    },
+    agentDismiss: (id) => act(() => api("agentDecide", { id, decision: "dismiss" }), "Dismissed"),
+    agentApproveAll: async () => {
+      const items = (db.agent?.inbox || []).filter((i) => i.status === "pending" && i.kind !== "merge" && !i.draft);
+      if (!confirm(`Approve ${items.length} tasks and lead owners? Nothing is emailed to customers.`)) return;
+      let n = 0;
+      await act(async () => { for (const i of items) { await api("agentDecide", { id: i.id, decision: "approve" }); n++; } }, () => `${n} approved`);
+    },
+    agentSave: (job, el) => {
+      const row = el.closest("tr"), mode = row.querySelector('[data-j="mode"]').value, param = row.querySelector('[data-j="param"]');
+      act(() => api("agentJob", { job, active: mode !== "off", auto: mode === "auto", ...(param ? { param: Number(param.value) } : {}) }), "Saved");
+    },
+    agentRunJob: (job) => act(() => api("agentRun", { job }), (r) => `Done: ${r.results[job] ?? 0} item(s)`),
+    agentRunAll: () => act(() => api("agentRun", {}), (r) => `Agent finished: ${Object.values(r.results).reduce((a, b) => a + b, 0)} new item(s)`),
+    agentFull: async () => {
+      if (!confirm("Turn on every agent job? Safe jobs will act by themselves (tasks, lead owners, briefings, reports). Duplicate merges and customer emails always wait for you.")) return;
+      await act(async () => {
+        for (const j of db.agent.jobs) await api("agentJob", { job: j.job, active: true, auto: j.canAuto });
+        await api("agentRun", {});
+      }, "Full autopilot is on");
+    },
     workflow: (id) => forms.workflow(id),
     flipWorkflow: (id) => { const w = db.workflows.find((x) => x.id === id); later("saveWorkflow", { ...w, active: !w.active }, w.active ? "Automation turned off" : "Automation turned on"); },
     delWorkflow: (id) => confirm("Delete this automation?") && later("deleteWorkflow", { id }, "Automation deleted"),
@@ -693,7 +769,7 @@
     mailList: (id) => { state.draft.list_id = id; location.hash = "email"; },
     mailOne: (id) => {
       const c = contact(id);
-      popup(`Email ${esc(name(c))}`, `<div class="mut">From ${esc(db.gmail)} to ${esc(c.email)}</div>${input("Subject", "subject", "", "required")}<label>Message<textarea name="body" rows="8" required></textarea></label>`, "one", id);
+      popup(`Email ${esc(name(c))}`, `<div class="mut">From ${esc(fromAddr())} to ${esc(c.email)}</div>${input("Subject", "subject", "", "required")}<label>Message<textarea name="body" rows="8" required></textarea></label>`, "one", id);
       $("modal").querySelector(".btn").textContent = "Send";
     },
     unlist: (id) => later("removeFromList", { list_id: state.list, contact_id: id }, "Removed from list"),
@@ -707,7 +783,9 @@
     delDeal: (id) => { if (confirm("Delete this deal?")) { close(); later("deleteDeal", { id }, "Deal deleted"); } },
     delTask: (id) => later("deleteTask", { id }, "Task deleted"),
     delTemplate: (id) => confirm("Delete this template?") && later("deleteTemplate", { id }, "Template deleted"),
-    testMail: () => act(() => api("send", { test: true, subject: "GO MO CRM test", body: "Hi {first_name},\n\nYour Gmail connection works." }), "Test email sent to you"),
+    testMail: () => act(() => (ownMail() ? sendOwn({ test: true, subject: "GO MO CRM test", body: "Hi {first_name},\n\nYour Gmail connection works." }) : api("send", { test: true, subject: "GO MO CRM test", body: "Hi {first_name},\n\nYour Gmail connection works." })), "Test email sent to you"),
+    connectGmail: async () => { try { await CRM.gmail.connect(me.email); toast("Gmail connected"); render(); } catch (e) { toast(e.message); } },
+    disconnectGmail: () => { CRM.gmail.forget(); toast("Gmail disconnected"); render(); },
     saveUser: (id, el) => {
       const row = el.closest("tr"), get = (k) => row.querySelector(`[data-u="${k}"]`);
       act(() => api("admin-users", { action: "update", id, role: get("role").value, can_edit: get("can_edit").checked, can_email: get("can_email").checked, active: get("active").checked }), "Access updated");
