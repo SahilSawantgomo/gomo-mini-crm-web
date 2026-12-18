@@ -4,12 +4,15 @@ window.CRMAssistant = (app) => {
   const { $, esc } = CRM;
   const log = $("botLog");
   const pages = { home: "Home", leads: "Leads", forms: "Website forms", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", email: "Send email", templates: "Templates", connect: "Website connection", reports: "Reports" };
-  const examples = ["My tasks", "Summary", "How do I import contacts?", "Add task Call Anna tomorrow"];
+  const examples = ["My tasks", "Summary", "Move deal Kestrel to Won", "Add task Call Anna tomorrow"];
   const adminExamples = ["My tasks", "Show open deals", "Which tasks are overdue", "What is our win rate"];
-  let pending = null;
+  let pending = null, spokeLast = false;
 
   const say = (text, mine = false, buttons = []) => {
     const m = log.appendChild(Object.assign(document.createElement("div"), { className: "msg" + (mine ? " me" : ""), textContent: text }));
+    if (!mine && spokeLast && "speechSynthesis" in window && text.length < 260) {
+      try { speechSynthesis.cancel(); speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(text.replace(/\n/g, ". ")), { lang: navigator.language || "en-US" })); } catch (e) { /* no voice available */ }
+    }
     if (buttons.length) {
       const row = log.appendChild(Object.assign(document.createElement("div"), { className: "chips" }));
       buttons.forEach(([label, run]) => {
@@ -31,33 +34,93 @@ window.CRMAssistant = (app) => {
     const w = String(words || "").trim().toLowerCase();
     return w ? app.db.contacts.find((c) => c.email === w) || app.db.contacts.find((c) => app.name(c).toLowerCase().includes(w)) : null;
   };
-  // Shows what will happen and waits for a yes.
-  const confirmThen = (summary, action, input, page) => {
+  // Shows what will happen and waits for a yes. One or several saves can follow a single yes.
+  const confirmCalls = (summary, calls, page) => {
     if (!app.canEdit) return say("You have view access only, so I cannot change records.");
     const ticket = (pending = {});
     say(summary, false, [["Yes, do it", async () => {
       if (pending !== ticket) return;
       pending = null;
-      try { await app.api(action, input); await app.reload(); say("Done.", false, [[`Open ${pages[page]}`, () => go(page)]]); }
-      catch (e) { say(e.message); }
+      try {
+        for (const [action, input] of calls) await app.api(action, input);
+        await app.reload();
+        say(calls.length > 1 ? `Done, all ${calls.length} changes are saved.` : "Done.", false, page ? [[`Open ${pages[page]}`, () => go(page)]] : []);
+      } catch (e) { say(e.message); }
     }], ["Cancel", () => { if (pending === ticket) { pending = null; say("Cancelled."); } }]]);
   };
-  const run = (action, a = {}, reply = "") => {
+  const confirmThen = (summary, action, input, page) => confirmCalls(summary, [[action, input]], page);
+  const lower = (x) => String(x || "").trim().toLowerCase();
+  const stageOf = (w) => app.db.stages.find((s) => lower(s) === lower(w));
+  const statusOf = (w) => app.db.statuses.find((s) => lower(s) === lower(w));
+  const pickBy = (rows, key, words) => {
+    const w = lower(words);
+    if (!w) return [];
+    const exact = rows.filter((r) => lower(r[key]) === w);
+    return exact.length ? exact : rows.filter((r) => lower(r[key]).includes(w));
+  };
+  const which = (what, rows, key) => ({ say: `Which ${what} do you mean? ${rows.slice(0, 5).map((r) => r[key]).join(", ")}. Say a bit more of the name.` });
+
+  // Turns one action into what will be saved. Returns { summary, calls, page } or { say } when something is missing.
+  function prepare(action, a = {}) {
+    const db = app.db;
     if (action === "contact") {
-      if (!a.email) return say("Which email address should the contact have?");
-      return confirmThen(`Add contact ${[a.first_name, a.last_name].filter(Boolean).join(" ")} <${a.email}>${a.company ? ` at ${a.company}` : ""}?`, "saveContact", { email: a.email, first_name: a.first_name, last_name: a.last_name, company: a.company, status: "Lead" }, "contacts");
+      if (!a.email) return { say: "Which email address should the contact have?" };
+      return { summary: `Add contact ${[a.first_name, a.last_name].filter(Boolean).join(" ")} <${a.email}>${a.company ? ` at ${a.company}` : ""}?`, calls: [["saveContact", { email: a.email, first_name: a.first_name, last_name: a.last_name, company: a.company, status: "Lead" }]], page: "contacts" };
     }
     if (action === "deal") {
-      if (!a.title) return say("What should the deal be called?");
+      if (!a.title) return { say: "What should the deal be called?" };
       const c = person(a.contact), value = Number(a.value) || 0;
-      return confirmThen(`Create deal "${a.title}" worth ${value.toLocaleString()}${c ? ` for ${app.name(c)}` : ""}?${a.contact && !c ? `\nI found no contact called "${a.contact}", so it will have none.` : ""}`, "saveDeal", { title: a.title, value, stage: "New", contact_id: c?.id || "" }, "deals");
+      return { summary: `Create deal "${a.title}" worth ${value.toLocaleString()}${c ? ` for ${app.name(c)}` : ""}?${a.contact && !c ? `\nI found no contact called "${a.contact}", so it will have none.` : ""}`, calls: [["saveDeal", { title: a.title, value, stage: "New", contact_id: c?.id || "" }]], page: "deals" };
     }
     if (action === "task") {
-      if (!a.title) return say("What is the task?");
+      if (!a.title) return { say: "What is the task?" };
       const c = person(a.contact);
-      return confirmThen(`Add task "${a.title}"${a.due ? ` due ${a.due}` : ""}?`, "saveTask", { title: a.title, due: a.due || "", contact_id: c?.id || "" }, "tasks");
+      return { summary: `Add task "${a.title}"${a.due ? ` due ${a.due}` : ""}${c ? ` for ${app.name(c)}` : ""}?`, calls: [["saveTask", { title: a.title, due: a.due || "", contact_id: c?.id || "" }]], page: "tasks" };
     }
-    if (action === "list") return a.name ? confirmThen(`Create a list called "${a.name}"?`, "saveList", { name: a.name }, "lists") : say("What should the list be called?");
+    if (action === "list") return a.name ? { summary: `Create a list called "${a.name}"?`, calls: [["saveList", { name: a.name }]], page: "lists" } : { say: "What should the list be called?" };
+    if (action === "move_deal") {
+      const st = stageOf(a.stage);
+      if (!st) return { say: `Which stage should it move to? ${db.stages.join(", ")}.` };
+      const hits = pickBy(db.deals, "title", a.deal);
+      if (!hits.length) return { say: `I found no deal matching "${a.deal || ""}".` };
+      if (hits.length > 1) return which("deal", hits, "title");
+      const d = hits[0];
+      return { summary: `Move deal "${d.title}" from ${d.stage} to ${st}?`, calls: [["saveDeal", { ...d, stage: st }]], page: "deals" };
+    }
+    if (action === "task_done") {
+      const hits = pickBy(db.tasks.filter((x) => !x.done), "title", a.task);
+      if (!hits.length) return { say: `I found no open task matching "${a.task || ""}".` };
+      if (hits.length > 1) return which("task", hits, "title");
+      return { summary: `Mark task "${hits[0].title}" as done?`, calls: [["saveTask", { ...hits[0], done: true }]], page: "tasks" };
+    }
+    if (action === "note") {
+      const c = person(a.contact);
+      if (!c) return { say: `I found no contact called "${a.contact || ""}".` };
+      if (!String(a.text || "").trim()) return { say: "What should the note say?" };
+      const kind = ["note", "call", "meeting"].includes(lower(a.kind)) ? lower(a.kind) : "note";
+      return { summary: `Add a ${kind} to ${app.name(c)}: "${a.text}"?`, calls: [["saveNote", { contact_id: c.id, kind, text: String(a.text) }]], page: "contacts" };
+    }
+    if (action === "status") {
+      const c = person(a.contact), st = statusOf(a.status);
+      if (!c) return { say: `I found no contact called "${a.contact || ""}".` };
+      if (!st) return { say: `Which status? ${db.statuses.join(", ")}.` };
+      return { summary: `Change ${app.name(c)} from ${c.status} to ${st}?`, calls: [["saveContact", { ...c, status: st }]], page: "contacts" };
+    }
+    if (action === "add_to_list") {
+      const l = pickBy(db.lists, "name", a.list);
+      if (!l.length) return { say: `I found no list called "${a.list || ""}". You can say: create list ${a.list || "VIP"}.` };
+      if (l.length > 1) return which("list", l, "name");
+      const names = Array.isArray(a.contacts) ? a.contacts : [a.contacts];
+      const found = names.map((n) => person(n)).filter(Boolean), missing = names.filter((n) => !person(n));
+      if (!found.length) return { say: "I could not find those contacts." };
+      return { summary: `Add ${found.map((c) => app.name(c)).join(", ")} to the list "${l[0].name}"?${missing.length ? `\nNot found: ${missing.join(", ")}.` : ""}`, calls: [["addToList", { list_id: l[0].id, contact_ids: found.map((c) => c.id) }]], page: "lists" };
+    }
+    return null;
+  }
+
+  const run = (action, a = {}, reply = "") => {
+    const pr = prepare(action, a);
+    if (pr) return pr.say ? say(pr.say) : confirmCalls(pr.summary, pr.calls, pr.page);
     if (action === "draft" && app.canEmail) {
       Object.assign(app.state.draft, { subject: String(a.subject || ""), body: String(a.body || "") });
       go("email");
@@ -66,6 +129,16 @@ window.CRMAssistant = (app) => {
     }
     if (action === "open" && pages[a.page]) { go(a.page); return say(reply || `Opened ${pages[a.page]}.`); }
     return say(reply || "I did not get that. Try one of these.", false, offer());
+  };
+  // Several things in one sentence: one list, one yes.
+  const runMany = (steps, reply) => {
+    const real = steps.filter((x) => x && x.action && x.action !== "none");
+    if (!real.length) return say(reply || "I did not get that. Try one of these.", false, offer());
+    if (real.length === 1) return run(real[0].action, real[0].args || {}, reply);
+    const plans = real.map((x) => prepare(x.action, x.args || {}));
+    const bad = plans.find((x) => !x || x.say);
+    if (bad) return say(bad ? bad.say : "I could not do one of those steps, so I did nothing. Try them one at a time.");
+    confirmCalls(`${plans.length} steps:\n${plans.map((x, i) => `${i + 1}. ${x.summary}`).join("\n")}`, plans.flatMap((x) => x.calls), plans[0].page);
   };
 
   // Admins can ask about anything in the CRM. These answers are worked out here, so no data leaves the browser.
@@ -174,7 +247,7 @@ window.CRMAssistant = (app) => {
     const known = db.contacts.some((c) => { const n = app.name(c).toLowerCase(); const firm = String(c.company || "").toLowerCase(); return t.toLowerCase().includes(c.email) || (n.length > 2 && t.toLowerCase().includes(n)) || (firm.length > 2 && t.toLowerCase().includes(firm)); });
     const command = /^(add|create|new|find|search)\b/i.test(t) || Object.values(pages).some((v) => t.toLowerCase().endsWith(v.toLowerCase()) && /^(open|go to|show)\b/i.test(t));
     if (!known && !command && !CRM_WORDS.test(t)) return () => say(OFF_TOPIC, false, offer());
-    if (app.me.role === "admin") { const found = answer(t); if (found) return found; }
+    if (app.me.role === "admin" && !/^(move|set|change|mark|add|write|log|update)\b/i.test(t)) { const found = answer(t); if (found) return found; }
     if (/^(summary|overview|status|report)\b/i.test(t) || /how (many|much)/i.test(t)) {
       const open = db.deals.filter((d) => !["Won", "Lost"].includes(d.stage));
       return () => say(`Contacts: ${db.contacts.length} (${db.contacts.filter((c) => c.status === "Lead").length} leads)\nLists: ${db.lists.length}\nOpen deals: ${open.length}, value ${app.money(open)}\nWon deals: ${db.deals.filter((d) => d.stage === "Won").length}\nOpen tasks: ${db.tasks.filter((x) => !x.done).length}\nEmails sent: ${db.emails.length}`, false, [["Open Home", () => go("home")]]);
@@ -199,6 +272,10 @@ window.CRMAssistant = (app) => {
     if ((m = t.match(/^(?:add|create|new) (?:a )?deal (.+?)(?: for (.+?))?(?: (?:worth|value) ([\d\s,.]+))?$/i))) return () => run("deal", { title: m[1], contact: m[2], value: (m[3] || "").replace(/[\s,]/g, "") });
     if ((m = t.match(/^(?:add|create|new) (?:a )?task (.+?)(?: (?:on |due |by )?(today|tomorrow|\d{4}-\d{2}-\d{2}))?$/i))) return () => run("task", { title: m[1], due: m[2] ? day(m[2]) : "" });
     if ((m = t.match(/^(?:add|create|new) (?:a )?list (?:called |named )?(.+)$/i))) return () => run("list", { name: m[1] });
+    if ((m = t.match(/^(?:move|set|change|mark) (?:the )?deal (.+?) (?:to|as|stage) (\w+)$/i)) && stageOf(m[2])) return () => run("move_deal", { deal: m[1], stage: m[2] });
+    if ((m = t.match(/^(?:add|write|log) (?:a )?(note|call|meeting)? ?(?:to|for|on) (.+?)\s*[:,-]\s+(.+)$/i))) return () => run("note", { contact: m[2], text: m[3], kind: m[1] });
+    if ((m = t.match(/^(?:set|change|mark) (.+?)(?:'s)? status (?:to|as) (.+)$/i)) && statusOf(m[2])) return () => run("status", { contact: m[1], status: m[2] });
+    if ((m = t.match(/^add (.+?) to (?:the )?(?:list )?(.+?)(?: list)?$/i)) && !/^(a |an )?(task|deal|contact|list)\b/i.test(m[1])) return () => run("add_to_list", { contacts: m[1].split(/\s*(?:,| and )\s*/), list: m[2] });
     if ((m = t.match(/^(?:find|search(?: for)?) (.+)$/i))) {
       const w = m[1].toLowerCase();
       const hits = db.contacts.filter((c) => `${app.name(c)} ${c.email} ${c.company}`.toLowerCase().includes(w)).slice(0, 5);
@@ -220,7 +297,7 @@ window.CRMAssistant = (app) => {
     try {
       const r = await app.api("assistant", { text });
       wait.remove();
-      run(r.action, r.args || {}, String(r.reply || ""));
+      runMany(Array.isArray(r.steps) ? r.steps : [{ action: r.action, args: r.args }], String(r.reply || ""));
     } catch (e) { wait.remove(); say(e.message); }
   }
 
@@ -239,10 +316,47 @@ window.CRMAssistant = (app) => {
   $("botForm").addEventListener("submit", (e) => {
     e.preventDefault();
     e.stopPropagation();
+    spokeLast = false;
     const text = $("botText").value.trim();
     $("botText").value = "";
     if (text) ask(text);
   });
+
+  // Voice: press the microphone, say what you want, and it is sent when you stop talking.
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const mic = $("botMic");
+  if (!Rec) mic.hidden = true;
+  else {
+    let rec = null;
+    mic.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (rec) { rec.stop(); return; }
+      rec = new Rec();
+      rec.lang = navigator.language || "en-US";
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      let finalText = "";
+      mic.classList.add("on");
+      $("botText").placeholder = "Listening…";
+      rec.onresult = (ev) => {
+        const t = Array.from(ev.results).map((r) => r[0].transcript).join(" ");
+        $("botText").value = t;
+        if (ev.results[ev.results.length - 1].isFinal) finalText = t;
+      };
+      rec.onerror = (ev) => {
+        if (ev.error === "not-allowed" || ev.error === "service-not-allowed") say("The microphone is blocked. Allow it in the address bar of your browser, then try again.");
+        else if (ev.error !== "no-speech" && ev.error !== "aborted") say("I could not hear that. Please try again.");
+      };
+      rec.onend = () => {
+        rec = null;
+        mic.classList.remove("on");
+        $("botText").placeholder = "Type or speak, e.g. move Kestrel deal to Won";
+        const text = (finalText || $("botText").value).trim();
+        if (text) { $("botText").value = ""; spokeLast = true; ask(text); }
+      };
+      try { rec.start(); } catch (err) { rec = null; mic.classList.remove("on"); }
+    });
+  }
   app.resetAssistant = () => { reset(); show(false); };
   app.greet = () => show(true);
 };
