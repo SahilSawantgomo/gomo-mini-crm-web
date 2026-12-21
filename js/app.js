@@ -34,9 +34,9 @@
     settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
   };
   const menu = {
-    crm: ["CRM", { leads: "Leads", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", agent: "Agent", reports: "Reports", scoring: "Lead scoring" }],
+    crm: ["CRM", { leads: "Leads", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", agent: "Agent", reports: "Reports", scoring: "Lead scoring", sequences: "Sequences", forecast: "Forecast" }],
     marketing: ["Marketing", { connect: "Website connection", forms: "Website forms", email: "Send email", templates: "Templates" }],
-    settings: ["Settings", admin ? { profile: "My profile", gmail: "Gmail connection", safety: "Safety & backups", users: "Users & access", automations: "Automations", activity: "Activity log" } : { profile: "My profile", gmail: "Gmail connection", safety: "Safety & backups" }],
+    settings: ["Settings", admin ? { profile: "My profile", gmail: "Gmail connection", safety: "Safety & backups", booking: "Meeting booking", users: "Users & access", automations: "Automations", activity: "Activity log" } : { profile: "My profile", gmail: "Gmail connection", safety: "Safety & backups", booking: "Meeting booking" }],
   };
   const titles = Object.assign({ home: "Home", record: "Contact", company: "Company" }, ...Object.values(menu).map(([, pages]) => pages));
   const page = () => (titles[location.hash.slice(1)] ? location.hash.slice(1) : "home");
@@ -213,12 +213,12 @@
     if (!c) return '<div class="card empty"><h3>Contact not found</h3><a href="#contacts">Back to contacts</a></div>';
     const mine = (rows) => rows.filter((r) => r.contact_id === c.id);
     const deals = mine(db.deals), tasks = mine(db.tasks);
-    const kinds = { note: "Note", call: "Call", meeting: "Meeting", form: "Website form", email: "Email sent" };
+    const kinds = { note: "Note", call: "Call", meeting: "Meeting", form: "Website form", email: "Email sent", reply: "Replied", bounce: "Email bounced" };
     const timeline = [...mine(db.notes), ...mine(db.emails).map((m) => ({ kind: "email", text: m.subject + (opened(m.id) ? " · opened" : ""), at: m.sent_at }))].sort((a, b) => String(b.at).localeCompare(String(a.at)));
     const at = db.statuses.indexOf(c.status);
     const fact = (label, value) => `<div><div class="eye">${label}</div><div>${value || '<span class="mut">Not set</span>'}</div></div>`;
     const actions = (canEdit ? btn("Edit", "edit", c.id, "ghost") + btn(c.status === "Lead" ? "Convert to deal" : "New deal", c.status === "Lead" ? "convert" : "dealFor", c.id) + btn("Add task", "taskFor", c.id, "ghost") : "")
-      + (canEmail && !c.do_not_email ? btn("Email", "mailOne", c.id, "ghost") : "") + (canEdit ? btn("Merge", "merge", c.id, "ghost") : "") + (admin ? btn("Export data", "export", c.id, "ghost") + btn("Erase", "erase", c.id, "ghost") : "");
+      + (canEmail && !c.do_not_email ? btn("Email", "mailOne", c.id, "ghost") : "") + (canEdit ? btn("Merge", "merge", c.id, "ghost") : "") + (me.owner && c.email ? btn("Gmail history", "gmailHist", c.id, "ghost") + btn("Add to sequence", "seqFor", c.id, "ghost") : "") + (admin ? btn("Export data", "export", c.id, "ghost") + btn("Erase", "erase", c.id, "ghost") : "");
     return `<div class="card highlight"><div class="who-row"><span class="avatar">${esc((c.first_name?.[0] || c.email[0]).toUpperCase())}${esc((c.last_name?.[0] || "").toUpperCase())}</span><div><h2>${esc(name(c))}</h2><span class="mut">${esc(c.company)}</span></div><div class="bar">${actions}</div></div>
         <div class="facts">${fact("Email", esc(c.email) + (c.do_not_email ? ' <span class="pill no">opted out</span>' : ""))}${fact("Phone", esc(c.phone))}${fact("Source", esc(c.source))}${scoreOf(c) ? fact("Lead score", `${scoreBadge(c).trim()}<div class="mut">${esc(scoreOf(c)[1])}</div>`) : ""}${fact("Owner", esc(person(c.owner)))}${fact("Tags", tagsOf(c).map((t) => `<span class="pill">${esc(t)}</span>`).join(" "))}${fact("Added", when(c.created_at))}</div></div>
       <div class="path" role="group" aria-label="Status">${db.statuses.map((s, i) => `<button type="button" data-act="status" data-id="${esc(s)}" class="${s === c.status ? "now" : i < at && c.status !== "Not interested" ? "past" : ""}"${canEdit ? "" : " disabled"}>${s}</button>`).join("")}</div>
@@ -349,6 +349,61 @@
         ${block("Newest contacts", db.contacts.slice(-5).reverse().map((c) => line(btn(esc(name(c)), "open", c.id, "link"), esc(c.company))), "No contacts yet. Import a sheet to begin.")}
         ${block("Recent emails", db.emails.slice(0, 5).map((m) => line(esc(m.subject), esc(name(contact(m.contact_id))))), "Nothing sent yet.")}</div>`;
     },
+    sequences: () => {
+      const seqs = db.sequences || [], enr = db.enrollments || [], own = me.owner, ed = state.seq;
+      const last = db.reply_scan ? when(Number(db.reply_scan)) : "";
+      const editor = ed ? `<div class="card highlight"><h2>${ed.id ? "Edit sequence" : "New sequence"}</h2>
+        <label>Name<input data-seq="name" value="${esc(ed.name)}" maxlength="80"></label>
+        ${ed.steps.map((x, i) => `<div class="card"><h3>Step ${i + 1}</h3><div class="two"><label>${i ? "Send this many days after the step before" : "Send after (days, 0 = right away)"}<input type="number" min="${i ? 1 : 0}" max="60" data-seq="days" data-i="${i}" value="${x.days}"></label></div>
+          <label>Subject<input data-seq="subject" data-i="${i}" value="${esc(x.subject)}" maxlength="200"></label><label>Message<textarea data-seq="body" data-i="${i}" rows="4" maxlength="5000">${esc(x.body)}</textarea></label>
+          ${ed.steps.length > 1 ? btn("Remove step", "seqDelStep", String(i), "ghost sm") : ""}</div>`).join("")}
+        <p class="mut">Use {first_name}, {last_name} and {company}. An unsubscribe link is added to every email. When the person replies, the sequence stops by itself.</p>
+        <div class="bar">${ed.steps.length < 6 ? btn("Add a step", "seqAddStep", "", "ghost") : ""}${btn("Save sequence", "seqSave")}${btn("Cancel", "seqCancel", "", "ghost")}</div></div>` : "";
+      const lists = db.lists.map((l) => [l.id, l.name]);
+      const card = (q) => `<div class="card"><div class="line"><span><b>${esc(q.name)}</b> ${q.active ? "" : '<span class="pill">paused</span>'}<div class="mut">${q.steps.length} step(s): ${q.steps.map((x, i) => `${i ? "+" : "day "}${x.days}d`).join(", ")}</div></span>
+        <span class="mut">${q.counts.active} running · ${q.counts.replied} replied · ${q.counts.done} finished${q.counts.bounced ? ` · ${q.counts.bounced} bounced` : ""}</span></div>
+        ${own ? `<div class="bar"><select data-seqlist="${q.id}" aria-label="List">${options(lists, "", "Choose a list")}</select>${btn("Start for this list", "seqStart", q.id)}${btn("Edit", "seqEdit", q.id, "ghost")}${btn(q.active ? "Pause" : "Resume", "seqPause", q.id, "ghost")}${btn("Delete", "seqDelete", q.id, "ghost")}</div>` : ""}</div>`;
+      return `<div class="card highlight"><h2>Sequences</h2><p>Write a short series of follow-up emails once. The CRM sends each step on schedule and stops the moment the person replies, bounces or unsubscribes. Sequences send from the owner's mailbox, at most 100 a day.</p>
+        ${own ? `<div class="bar">${btn("New sequence", "seqNew")}${admin ? btn("Check replies now", "scanReplies", "", "ghost") : ""}</div>` : '<p class="mut">Only the CRM owner can create and start sequences, because they send from the owner\'s mailbox.</p>'}
+        <p class="mut">${last ? `Replies and bounces last checked ${last}. This happens every hour.` : "Replies have not been checked yet. If this stays empty, the owner still needs to approve Gmail access once (the setup steps are in the Meeting booking page)."}</p></div>
+        ${editor}${seqs.map(card).join("") || '<div class="card empty"><h3>No sequences yet</h3></div>'}
+        ${enr.length ? `<div class="card"><h3>Who is in a sequence</h3>${table(["Contact", "Sequence", "Step", "Next email", "Status", ""], enr.slice().reverse().slice(0, 100).map((e) => `<tr><td>${btn(esc(name(contact(e.contact_id))), "open", e.contact_id, "link")}</td><td>${esc(seqs.find((q) => q.id === e.seq_id)?.name || "(deleted)")}</td><td>${e.step + (e.status === "done" ? 0 : 1)} of ${seqs.find((q) => q.id === e.seq_id)?.steps.length || "?"}</td><td>${e.status === "active" ? when(e.next_at) : ""}</td><td><span class="pill ${e.status === "replied" ? "good" : e.status === "active" ? "" : "no"}">${e.status}</span></td><td>${own && e.status === "active" ? btn("Stop", "seqStop", e.id, "ghost sm") : ""}</td></tr>`), "")}</div>` : ""}`;
+    },
+    booking: () => {
+      const b = db.booking || {}, own = me.owner, ro = own ? "" : " disabled", dn = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+      return `<div class="card highlight"><h2>Meeting booking</h2><p>Give leads a link where they pick a free time. The meeting lands in your Google Calendar, the person becomes a contact, and you get a task. Only times when your calendar is free are offered.</p>
+        ${own ? "" : '<p class="mut">Only the CRM owner can change this, because it uses the owner calendar.</p>'}
+        <div class="line"><span>Share this link</span><span><a href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.url)}</a></span></div></div>
+        <div class="card"><label style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="bkOn"${b.on ? " checked" : ""}${ro}> Booking is open</label>
+          <div class="two"><label>Meeting name<input id="bkTitle" value="${esc(b.title)}" maxlength="80"${ro}></label><label>Length<select id="bkMin"${ro}>${options([15, 20, 30, 45, 60].map((n) => [n, `${n} minutes`]), b.minutes)}</select></label></div>
+          <div class="two"><label>From hour<input type="number" id="bkStart" min="0" max="23" value="${b.start}"${ro}></label><label>Until hour<input type="number" id="bkEnd" min="1" max="24" value="${b.end}"${ro}></label></div>
+          <div class="two"><label>Days ahead people can book<input type="number" id="bkHor" min="1" max="60" value="${b.horizon}"${ro}></label><label>Minimum notice (hours)<input type="number" id="bkNot" min="0" max="168" value="${b.notice}"${ro}></label></div>
+          <div class="bar">${dn.map((d, i) => `<label style="display:flex;gap:4px;align-items:center"><input type="checkbox" data-bkday="${i + 1}"${(b.days || []).includes(i + 1) ? " checked" : ""}${ro}>${d}</label>`).join("")}</div>
+          <label>Short note on the page<input id="bkNote" value="${esc(b.note)}" maxlength="300"${ro}></label>
+          ${own ? `<div class="bar">${btn("Save booking settings", "saveBooking")}</div>` : ""}</div>
+        <div class="card"><h3>Booked meetings</h3>${(b.list || []).map((x) => `<div class="line"><span>${btn(esc(x.name), "open", x.contact_id, "link")} <span class="mut">${esc(x.email)}</span></span><span>${when(x.at)} ${own ? btn("Cancel", "cancelBooking", x.id, "ghost sm") : ""}</span></div>`).join("") || '<p class="mut">No meetings yet.</p>'}</div>
+        ${own ? `<div class="card"><h3>One-time setup</h3><p class="mut">Booking, reply detection and Gmail history need the script to use your Gmail and Calendar. In the Apps Script editor choose the function <b>authorize</b>, press Run, and approve the permissions with your own Google account. You only do this once.</p></div>` : ""}`;
+    },
+    forecast: () => {
+      const weight = { New: 0.1, Qualified: 0.25, Meeting: 0.4, Proposal: 0.6 };
+      const month = new Date().toISOString().slice(0, 7), tg = db.goals || {};
+      const val = (d) => Number(d.value) || 0, own = (d) => d.owner || "";
+      const people = team().filter((p) => tg[p.email] || db.deals.some((d) => own(d) === p.email));
+      const rows = people.map((p) => {
+        const mine = db.deals.filter((d) => own(d) === p.email);
+        const won = mine.filter((d) => d.stage === "Won" && String(d.close_date || "").startsWith(month)).reduce((a, d) => a + val(d), 0);
+        const open = mine.filter((d) => weight[d.stage]).reduce((a, d) => a + val(d) * weight[d.stage], 0);
+        const t = tg[p.email] || 0;
+        return `<tr><td>${esc(p.full_name)}</td><td>${admin ? `<input type="number" min="0" data-target="${esc(p.email)}" value="${t}" style="width:130px" aria-label="Target">` : t || ""}</td><td>${won.toLocaleString()}</td><td>${Math.round(open).toLocaleString()}</td><td>${t ? `<div class="bar-track" title="${Math.round((100 * won) / t)}%"><div class="bar-fill" style="width:${Math.min(100, Math.round((100 * won) / t))}%"></div></div> ${Math.round((100 * won) / t)}%` : ""}</td></tr>`;
+      });
+      const stages = Object.keys(weight).map((st) => { const ds = db.deals.filter((d) => d.stage === st); return `<tr><td>${st}</td><td>${ds.length}</td><td>${ds.reduce((a, d) => a + val(d), 0).toLocaleString()}</td><td>${Math.round(weight[st] * 100)}%</td><td>${Math.round(ds.reduce((a, d) => a + val(d), 0) * weight[st]).toLocaleString()}</td></tr>`; });
+      const total = db.deals.filter((d) => weight[d.stage]).reduce((a, d) => a + val(d) * weight[d.stage], 0);
+      const wonMonth = db.deals.filter((d) => d.stage === "Won" && String(d.close_date || "").startsWith(month)).reduce((a, d) => a + val(d), 0);
+      return `<div class="card highlight"><h2>Forecast for ${month}</h2><div class="grid wide"><div class="stat-callout"><div class="label">Won this month</div><div class="num">${wonMonth.toLocaleString()}</div></div><div class="stat-callout"><div class="label">Expected from open deals</div><div class="num">${Math.round(total).toLocaleString()}</div></div></div>
+        <p class="mut">Expected value counts each open deal at the chance usual for its stage. It is an estimate, not a promise.</p></div>
+        <div class="card"><h3>By stage</h3>${table(["Stage", "Deals", "Value", "Chance", "Expected"], stages, "")}</div>
+        <div class="card"><h3>By person and monthly target</h3>${table(["Person", "Monthly target", "Won this month", "Expected open", "Progress"], rows, "No deals yet.")}${admin ? `<div class="bar">${btn("Save targets", "saveGoals")}</div>` : ""}</div>`;
+    },
     scoring: () => {
       const rules = db.score_rules || [], cfg = db.score_cfg || {}, st = db.open_stats || { sent: 0, opened: 0 };
       const ro = admin ? "" : " disabled";
@@ -356,7 +411,7 @@
       const groups = [...new Set(rules.filter((r) => r.group).map((r) => r.group))];
       const row = (r) => `<div class="line"><span style="flex:1"><label style="display:flex;gap:10px;align-items:center"><input type="checkbox" data-r="${r.key}" data-f="on"${r.on ? " checked" : ""}${ro}> ${esc(r.label)}</label>${r.key === "region" ? `<input data-r="${r.key}" data-f="param" value="${esc(r.param)}" placeholder="+46,+47,+45" aria-label="Country codes" style="margin-top:6px;max-width:320px"${ro}>` : ""}</span>
         <input type="number" min="-100" max="100" data-r="${r.key}" data-f="points" value="${r.points}" aria-label="Points" style="width:90px"${ro}></div>`;
-      const soon = [["Clicked a link in an email", "Needs a link-tracking address of your own domain."], ["Visited the website", "Needs a small tracking script on the website."], ["Replied to an email", "Needs permission to read Gmail replies."]];
+      const soon = [["Clicked a link in an email", "Needs a link-tracking address of your own domain."], ["Visited the website", "Needs a small tracking script on the website."]];
       return `<div class="card highlight"><h2>How the score works</h2><p>Every contact gets a score from 0 to 100. Switch a rule on or off and choose its points. The reasons show when you hover over the score. ${admin ? "" : "Only an admin can change these."}</p>
         <div class="bar"><label>Hot from <input type="number" min="1" max="100" id="hotAt" value="${cfg.hot}" style="width:80px"${ro}></label><label>Warm from <input type="number" min="1" max="99" id="warmAt" value="${cfg.warm}" style="width:80px"${ro}></label></div></div>
         ${groups.map((g) => `<div class="card"><h3>${g}</h3>${rules.filter((r) => r.group === g).map(row).join("")}</div>`).join("")}
@@ -372,6 +427,7 @@
         ${devs.length ? devs.map((d) => `<div class="line"><span><b>${esc(d.label)}</b></span><span class="mut">trusted ${when(d.created_at)} · last used ${when(d.last_used)}</span></div>`).join("") + `<div class="bar">${btn("Remove all my trusted browsers", "forgetDevices", "", "ghost")}</div>` : '<p class="mut">No browser is trusted right now. Tick "Remember this browser" on the code screen to add one.</p>'}</div>
         ${canEdit ? `<div class="card"><h2>Recently deleted (kept 30 days)</h2><p class="mut">Deleted deals, tasks and lists, and merges, can be brought back. Contacts erased on a privacy request can never be restored.</p>
           ${(db.trash || []).map((t) => `<div class="line"><span><span class="pill">${kinds[t.kind] || t.kind}</span> ${esc(t.label)}<div class="mut">by ${esc(person(t.by))} · ${when(t.at)}</div></span><span>${btn("Undo", "undo", t.id, "btn sm")}</span></div>`).join("") || '<p class="mut">Nothing deleted recently.</p>'}</div>` : ""}
+        ${admin ? `<div class="card"><h2>Data quality</h2><p class="mut">Finds contacts with wrong emails or phone numbers and tidies spaces and capital letters in names. Nothing is changed until you say yes.</p><div class="bar">${btn("Check my data", "cleanCheck")}</div></div>` : ""}
         ${admin ? `<div class="card"><h2>Backups</h2><p class="mut">A full copy of the database is made to your Google Drive every night. The 10 newest are kept; older copies are emptied so old personal data does not linger. To restore, open a backup and copy its data back, or ask for help.</p>
           <div class="bar">${btn("Back up now", "backupNow")}</div>
           ${(db.backups || []).map((b) => `<div class="line"><span>${b.url ? `<a href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.name)}</a>` : esc(b.name)}</span><span class="mut">${b.status === "ok" ? "kept" : b.status === "expired" ? "emptied" : "failed"} · ${when(b.at)}</span></div>`).join("") || '<p class="mut">No backup yet. The first one runs tonight.</p>'}</div>` : ""}`;
@@ -611,6 +667,7 @@
     const f = e.target, kind = f.dataset.form, id = f.dataset.id || "", button = e.submitter;
     const v = Object.fromEntries(new FormData(f));
     if (kind === "paste") return importMap(parse(v.text));
+    if (kind === "seqFor") { if (await act(() => api("enroll", { id: v.seq, contact_ids: [id] }), (r) => (r.enrolled ? "Added to the sequence" : "Not added: already in it, opted out or a customer"))) close(); return; }
     if (kind === "view") { saveViews([...views(), { name: v.name, filter: { ...state.filter } }].slice(-6)); close(); return render(); }
     if (kind === "merge") {
       if (v.remove_id && confirm("Merge these two contacts? You can undo it for 30 days.") && await act(() => api("mergeContacts", { keep_id: id, remove_id: v.remove_id }), "Contacts merged", undoMerge)) close();
@@ -796,6 +853,48 @@
     undo: (id) => act(() => api("undo", { id }), "Restored"),
     forgetDevices: () => act(() => api("forgetDevices"), "Trusted browsers removed"),
     backupNow: () => act(() => api("backupNow"), "Backup made"),
+    seqNew: () => { state.seq = { id: "", name: "", steps: [{ days: 0, subject: "", body: "" }] }; render(); },
+    seqEdit: (id) => { const q = db.sequences.find((x) => x.id === id); state.seq = { id, name: q.name, steps: q.steps.map((x) => ({ ...x })) }; render(); },
+    seqCancel: () => { state.seq = null; render(); },
+    seqAddStep: () => { state.seq.steps.push({ days: 3, subject: "", body: "" }); render(); },
+    seqDelStep: (i) => { state.seq.steps.splice(Number(i), 1); render(); },
+    seqSave: async () => { const q = state.seq; if (await act(() => api("saveSequence", { id: q.id || undefined, name: q.name, steps: q.steps.map((x) => ({ ...x, days: Number(x.days) })), active: true }), "Sequence saved")) { state.seq = null; render(); } },
+    seqPause: (id) => { const q = db.sequences.find((x) => x.id === id); return act(() => api("saveSequence", { id, name: q.name, steps: q.steps, active: !q.active }), q.active ? "Paused" : "Resumed"); },
+    seqDelete: (id) => { if (confirm("Delete this sequence? People still in it will stop receiving it.")) act(() => api("deleteSequence", { id }), "Sequence deleted"); },
+    seqStart: (id) => {
+      const list = document.querySelector(`[data-seqlist="${id}"]`)?.value;
+      if (!list) return toast("Choose a list first");
+      const n = members(list).filter((c) => !c.do_not_email).length;
+      if (confirm(`Start this sequence for about ${n} contact(s)? The first emails go out from your mailbox.`)) act(() => api("enroll", { id, list_id: list }), (r) => `${r.enrolled} started, ${r.skipped} skipped${r.sent ? `, ${r.sent} sent now` : ""}`);
+    },
+    seqStop: (id) => act(() => api("stopEnrollment", { id }), "Stopped"),
+    seqFor: (id) => {
+      if (!db.sequences?.length) return toast("Create a sequence first");
+      popup("Add to a sequence", select("Sequence", "seq", db.sequences.filter((q) => q.active).map((q) => [q.id, q.name])), "seqFor", id);
+    },
+    scanReplies: () => act(() => api("scanReplies"), (r) => `Checked. ${r.found} new reply or bounce`),
+    gmailHist: async (id) => {
+      try {
+        const r = await api("gmailHistory", { contact_id: id });
+        $("modal").hidden = false;
+        $("modal").innerHTML = `<div class="card"><h3>Gmail history</h3>${r.items.map((m) => `<div class="line"><span><b>${esc(m.subject)}</b><div class="mut">${m.mine ? "You wrote last" : "They wrote last"} · ${m.count} message(s) · ${esc(m.snippet)}</div></span><span class="mut">${when(m.at)}</span></div>`).join("") || '<p class="mut">No emails found with this address.</p>'}<div class="bar">${btn("Close", "close", "", "ghost")}</div></div>`;
+      } catch (err) { toast(err.message); }
+    },
+    saveBooking: () => {
+      const v = (i) => $(i).value;
+      return act(() => api("saveBooking", { on: $("bkOn").checked, title: v("bkTitle"), minutes: Number(v("bkMin")), start: Number(v("bkStart")), end: Number(v("bkEnd")), horizon: Number(v("bkHor")), notice: Number(v("bkNot")), note: v("bkNote"), days: [...document.querySelectorAll("[data-bkday]:checked")].map((x) => Number(x.dataset.bkday)) }), "Booking settings saved");
+    },
+    cancelBooking: (id) => { if (confirm("Cancel this meeting and remove it from your calendar?")) act(() => api("cancelBooking", { id }), "Meeting cancelled"); },
+    saveGoals: () => act(() => api("saveGoals", { targets: Object.fromEntries([...document.querySelectorAll("[data-target]")].map((x) => [x.dataset.target, Number(x.value) || 0])) }), "Targets saved"),
+    cleanCheck: async () => {
+      try {
+        const r = await api("cleanData", {});
+        const msg = `${r.fixed} contact(s) can be tidied (spaces, capital letters).\n${r.total_problems} look wrong (email or phone).\n${r.duplicate_emails} email address(es) appear twice.`;
+        if (r.fixed && confirm(msg + "\n\nTidy the first group now?")) await act(() => api("cleanData", { apply: true }), "Contacts tidied");
+        else if (!r.fixed) toast(msg.replace(/\n/g, " "));
+      } catch (err) { toast(err.message); }
+    },
+    go: (id) => { close(); location.hash = id; },
     saveScoring: () => {
       const rules = db.score_rules.map((r) => {
         const q = (f) => document.querySelector(`[data-r="${r.key}"][data-f="${f}"]`);
@@ -884,10 +983,28 @@
     } else if (t.name === "list_id" && t.closest('[data-form="send"]')) { state.draft.list_id = t.value; render(); }
   });
   document.addEventListener("input", (e) => {
+    if (e.target.dataset.seq && state.seq) { const t = e.target; if (t.dataset.i === undefined) state.seq[t.dataset.seq] = t.value; else state.seq.steps[Number(t.dataset.i)][t.dataset.seq] = t.value; return; }
     if (e.target.closest('[data-form="note"]')) state.note[e.target.name] = e.target.value;
     else if (e.target.id === "search") { state.q = e.target.value; render(); }
     else if (e.target.closest('[data-form="send"]') && ["subject", "body"].includes(e.target.name)) state.draft[e.target.name] = e.target.value;
   });
+  /* ---------- Ctrl+K: jump to anything ---------- */
+  const palette = () => {
+    $("modal").hidden = false;
+    $("modal").innerHTML = '<div class="card"><input id="pk" placeholder="Jump to a page, contact or deal…" autocomplete="off" aria-label="Jump to"><div id="pkr"></div></div>';
+    $("pk").focus();
+    const draw = () => {
+      const q = $("pk").value.trim().toLowerCase();
+      const pg = Object.entries(titles).filter(([, t]) => !q || t.toLowerCase().includes(q)).slice(0, q ? 5 : 8).map(([k, t]) => btn(`Go to ${esc(t)}`, "go", k, "ghost sm"));
+      const cs = q ? db.contacts.filter((c) => `${name(c)} ${c.email} ${c.company}`.toLowerCase().includes(q)).slice(0, 6).map((c) => btn(`${esc(name(c))} · ${esc(c.email)}`, "open", c.id, "ghost sm")) : [];
+      const ds = q ? db.deals.filter((d) => d.title.toLowerCase().includes(q)).slice(0, 4).map((d) => btn(`Deal: ${esc(d.title)}`, "deal", d.id, "ghost sm")) : [];
+      $("pkr").innerHTML = [...cs, ...ds, ...pg].map((x) => `<div class="line">${x}</div>`).join("") || '<p class="mut">Nothing found.</p>';
+    };
+    $("pk").addEventListener("input", draw);
+    $("pk").addEventListener("keydown", (e) => { if (e.key === "Enter") $("pkr").querySelector("button")?.click(); });
+    draw();
+  };
+  document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && db) { e.preventDefault(); palette(); } });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { close(); $("fly").hidden = true; } });
   document.addEventListener("dragstart", (e) => e.target.classList?.contains("deal") && e.dataTransfer.setData("text/plain", e.target.dataset.id));
   document.addEventListener("dragover", (e) => e.target.closest?.(".col") && canEdit && e.preventDefault());
