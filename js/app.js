@@ -36,7 +36,7 @@
   const menu = {
     crm: ["CRM", { leads: "Leads", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", agent: "Agent", reports: "Reports" }],
     marketing: ["Marketing", { connect: "Website connection", forms: "Website forms", email: "Send email", templates: "Templates" }],
-    settings: ["Settings", admin ? { profile: "My profile", gmail: "Gmail connection", users: "Users & access", automations: "Automations", activity: "Activity log" } : { profile: "My profile", gmail: "Gmail connection" }],
+    settings: ["Settings", admin ? { profile: "My profile", gmail: "Gmail connection", safety: "Safety & backups", users: "Users & access", automations: "Automations", activity: "Activity log" } : { profile: "My profile", gmail: "Gmail connection", safety: "Safety & backups" }],
   };
   const titles = Object.assign({ home: "Home", record: "Contact", company: "Company" }, ...Object.values(menu).map(([, pages]) => pages));
   const page = () => (titles[location.hash.slice(1)] ? location.hash.slice(1) : "home");
@@ -44,6 +44,10 @@
   /* ---------- small builders ---------- */
   const name = (c) => (c ? `${c.first_name} ${c.last_name}`.trim() || c.email : "");
   const contact = (id) => db.contacts.find((c) => c.id === id);
+  // Lead score: a number from 0 to 100 with the reasons, worked out by the server.
+  const grade = (n) => (n >= 70 ? ["hot", "Hot"] : n >= 40 ? ["warm", "Warm"] : ["cold", "Cold"]);
+  const scoreOf = (c) => db.scores?.[c.id];
+  const scoreBadge = (c) => { const x = scoreOf(c); if (!x) return ""; const [cls, word] = grade(x[0]); return ` <span class="pill ${cls}" title="${esc(x[1])}">${word} ${x[0]}</span>`; };
   const found = (...parts) => parts.join(" ").toLowerCase().includes(state.q.toLowerCase());
   const members = (listId) => db.members.filter((m) => m.list_id === listId).map((m) => contact(m.contact_id)).filter(Boolean);
   const when = (iso) => (iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "");
@@ -156,13 +160,16 @@
   };
   function later(action, input, done) {
     if (action.startsWith("save") && action !== "saveProfile" && !input.id) input = { ...input, new_id: crypto.randomUUID() };
+    const canUndo = ["deleteList", "deleteDeal", "deleteTask"].includes(action);
+    if (canUndo) input = { ...input, trash_id: crypto.randomUUID() };
     // The practice tour answers instantly, so there is nothing to show early.
     if (sandbox) return act(() => api(action, input), done);
     appliers[action](input);
     version++;
     keep();
     render();
-    if (done) toast(done);
+    // Undo waits for the delete to reach the server first.
+    if (done) toast(done, canUndo ? ["Undo", () => { chain = chain.then(() => act(() => server("undo", { id: input.trash_id }), "Restored")); }] : undefined);
     pending++;
     chain = chain.then(async () => {
       try { await server(action, input); } catch (e) { toast(`Not saved: ${e.message}`); CRM.fresh = null; }
@@ -197,7 +204,7 @@
   };
   const contactRows = (list, listId) => list.filter((c) => found(name(c), c.email, c.company)).map((c) => `<tr>
     <td>${canEdit && !listId ? `<input type="checkbox" data-pick="${c.id}" aria-label="Select ${esc(name(c))}"${state.picked.has(c.id) ? " checked" : ""}> ` : ""}${btn(esc(name(c)), "open", c.id, "link")}</td>
-    <td>${esc(c.email)}${c.do_not_email ? ' <span class="pill no">opted out</span>' : ""}</td><td>${esc(c.company)}</td><td>${esc(c.phone)}</td><td><span class="pill">${esc(c.status)}</span></td>
+    <td>${esc(c.email)}${c.do_not_email ? ' <span class="pill no">opted out</span>' : ""}</td><td>${esc(c.company)}</td><td>${esc(c.phone)}</td><td><span class="pill">${esc(c.status)}</span>${scoreBadge(c)}</td>
     ${listId && canEdit ? `<td>${btn("Remove", "unlist", c.id, "ghost sm")}</td>` : ""}</tr>`);
   const stamp = (n) => `${when(n.at)}${n.by && n.by !== "website" ? ` · ${esc(n.by)}` : ""}`;
   function record() {
@@ -212,7 +219,7 @@
     const actions = (canEdit ? btn("Edit", "edit", c.id, "ghost") + btn(c.status === "Lead" ? "Convert to deal" : "New deal", c.status === "Lead" ? "convert" : "dealFor", c.id) + btn("Add task", "taskFor", c.id, "ghost") : "")
       + (canEmail && !c.do_not_email ? btn("Email", "mailOne", c.id, "ghost") : "") + (canEdit ? btn("Merge", "merge", c.id, "ghost") : "") + (admin ? btn("Export data", "export", c.id, "ghost") + btn("Erase", "erase", c.id, "ghost") : "");
     return `<div class="card highlight"><div class="who-row"><span class="avatar">${esc((c.first_name?.[0] || c.email[0]).toUpperCase())}${esc((c.last_name?.[0] || "").toUpperCase())}</span><div><h2>${esc(name(c))}</h2><span class="mut">${esc(c.company)}</span></div><div class="bar">${actions}</div></div>
-        <div class="facts">${fact("Email", esc(c.email) + (c.do_not_email ? ' <span class="pill no">opted out</span>' : ""))}${fact("Phone", esc(c.phone))}${fact("Source", esc(c.source))}${fact("Owner", esc(person(c.owner)))}${fact("Tags", tagsOf(c).map((t) => `<span class="pill">${esc(t)}</span>`).join(" "))}${fact("Added", when(c.created_at))}</div></div>
+        <div class="facts">${fact("Email", esc(c.email) + (c.do_not_email ? ' <span class="pill no">opted out</span>' : ""))}${fact("Phone", esc(c.phone))}${fact("Source", esc(c.source))}${scoreOf(c) ? fact("Lead score", `${scoreBadge(c).trim()}<div class="mut">${esc(scoreOf(c)[1])}</div>`) : ""}${fact("Owner", esc(person(c.owner)))}${fact("Tags", tagsOf(c).map((t) => `<span class="pill">${esc(t)}</span>`).join(" "))}${fact("Added", when(c.created_at))}</div></div>
       <div class="path" role="group" aria-label="Status">${db.statuses.map((s, i) => `<button type="button" data-act="status" data-id="${esc(s)}" class="${s === c.status ? "now" : i < at && c.status !== "Not interested" ? "past" : ""}"${canEdit ? "" : " disabled"}>${s}</button>`).join("")}</div>
       <div class="split"><div class="card"><h2>Activity</h2>
         ${canEdit ? `<form data-form="note"><div class="two">${select("Type", "kind", [["note", "Note"], ["call", "Call"], ["meeting", "Meeting"]], state.note.kind)}</div><label>What happened?<textarea name="text" rows="3" maxlength="2000" required>${esc(state.note.text)}</textarea></label><div><button class="btn sm">Log activity</button></div></form>` : ""}
@@ -264,7 +271,7 @@
         ${bars("Contacts added by month", months(db.contacts, "created_at"), "No contacts yet.")}${bars("Emails sent by month", months(db.emails, "sent_at"), "Nothing sent yet.")}</div>
         <div class="card"><h2>Download</h2><div class="bar">${btn("Contacts (CSV)", "csvContacts", "", "ghost")}${btn("Deals (CSV)", "csvDeals", "", "ghost")}${admin ? btn("Full backup (JSON)", "backup", "", "ghost") : ""}</div>${admin ? '<p class="mut">To go back to an earlier state, open the database Google Sheet and choose File, then Version history.</p>' : ""}</div>`;
     },
-    leads: () => table(["Name", "Email", "Company", "Source", "Received", ""], db.contacts.filter((c) => c.status === "Lead" && found(name(c), c.email, c.company, c.source)).reverse().map((c) => `<tr><td>${btn(esc(name(c)), "open", c.id, "link")}</td><td>${esc(c.email)}</td><td>${esc(c.company)}</td><td>${esc(c.source)}</td><td>${when(c.created_at)}</td><td>${canEdit ? btn("Convert", "convert", c.id, "btn sm") : ""}</td></tr>`),
+    leads: () => table(["Name", "Email", "Company", "Source", "Received", ""], db.contacts.filter((c) => c.status === "Lead" && found(name(c), c.email, c.company, c.source)).reverse().sort((a, b) => (scoreOf(b)?.[0] || 0) - (scoreOf(a)?.[0] || 0)).map((c) => `<tr><td>${btn(esc(name(c)), "open", c.id, "link")}${scoreBadge(c)}</td><td>${esc(c.email)}</td><td>${esc(c.company)}</td><td>${esc(c.source)}</td><td>${when(c.created_at)}</td><td>${canEdit ? btn("Convert", "convert", c.id, "btn sm") : ""}</td></tr>`),
       `<h3>No leads yet</h3><span class="mut">Add a form to your website and new enquiries appear here.</span>${canEdit ? btn("Set up a website form", "forms") : ""}`),
     forms: () => table(["Form", "Adds to list", "Received", "Status", ""], db.forms.filter((f) => found(f.name)).map((f) => `<tr><td>${btn(esc(f.name), "form", f.id, "link")}</td><td>${esc(db.lists.find((l) => l.id === f.list_id)?.name)}</td><td>${db.notes.filter((n) => n.ref === f.id).length}</td><td><span class="pill ${f.active ? "good" : "no"}">${f.active ? "Live" : "Off"}</span></td><td>${btn("Get code", "code", f.id, "btn sm")} ${canEdit ? btn("Delete", "delForm", f.id, "ghost sm") : ""}</td></tr>`),
       `<h3>No website forms yet</h3><span class="mut">Create a form, paste its code on your website, and every enquiry arrives here as a lead.</span>${canEdit ? btn("Create form", "form") : ""}`),
@@ -336,9 +343,21 @@
       return `<h2>${esc(greeting())}</h2><p class="mut">Here is everything in your CRM today.</p><div class="card motto"><div class="eye">Team motivation</div><p id="motto">${esc(motto())}</p></div>${db.requests?.length ? `<div class="card bar"><b>${db.requests.length} person(s) asked for access</b><a class="btn sm" href="#users">Review</a></div>` : ""}${(db.agent?.inbox || []).filter((i) => i.status === "pending").length ? `<div class="card bar highlight"><b>Your agent has ${db.agent.inbox.filter((i) => i.status === "pending").length} thing(s) ready for your yes</b><a class="btn sm" href="#agent">Open agent</a></div>` : ""}
         <div class="grid">${kpi("Contacts", db.contacts.length, `${companies} companies`, "contacts")}${kpi("Leads", count("Lead"), `${count("Customer")} customers`, "leads")}${kpi("Open deals", open.length, `value ${sum(open)}`, "deals")}${kpi("Won deals", won.length, `value ${sum(won)}`, "deals")}${kpi("Lists", db.lists.length, "for email", "lists")}${kpi("Emails sent", db.emails.length, `${db.quota} left today`, "email")}${kpi("Tasks due", due.filter((t) => t.due && t.due <= today).length, `${due.length} open in total`, "tasks")}</div>
         <div class="grid wide">${chart("Deals by stage", db.stages.map((s) => [s, db.deals.filter((d) => d.stage === s).length]))}${chart("Contacts by status", db.statuses.map((s) => [s, count(s)]))}
+        ${block("Hottest leads", db.contacts.filter((c) => c.status !== "Customer" && (scoreOf(c)?.[0] || 0) >= 40).sort((a, b) => scoreOf(b)[0] - scoreOf(a)[0]).slice(0, 5).map((c) => line(btn(esc(name(c)), "open", c.id, "link") + scoreBadge(c), esc(c.company))), "No warm leads yet. Scores rise when someone is interested, has a deal or you talk to them.")}
         ${block("Next tasks", due.slice(0, 5).map((t) => line(esc(t.title), esc(t.due || "no date"))), "No open tasks.")}
         ${block("Newest contacts", db.contacts.slice(-5).reverse().map((c) => line(btn(esc(name(c)), "open", c.id, "link"), esc(c.company))), "No contacts yet. Import a sheet to begin.")}
         ${block("Recent emails", db.emails.slice(0, 5).map((m) => line(esc(m.subject), esc(name(contact(m.contact_id))))), "Nothing sent yet.")}</div>`;
+    },
+    safety: () => {
+      const kinds = { deal: "Deal", task: "Task", list: "List", merge: "Merge" };
+      const devs = db.devices || [];
+      return `<div class="card highlight"><h2>Sign-in safety</h2><p>Every sign-in needs your password and a code sent to your email. You can let a browser you trust skip the code for 30 days. Changing your password removes all of them.</p>
+        ${devs.length ? devs.map((d) => `<div class="line"><span><b>${esc(d.label)}</b></span><span class="mut">trusted ${when(d.created_at)} · last used ${when(d.last_used)}</span></div>`).join("") + `<div class="bar">${btn("Remove all my trusted browsers", "forgetDevices", "", "ghost")}</div>` : '<p class="mut">No browser is trusted right now. Tick "Remember this browser" on the code screen to add one.</p>'}</div>
+        ${canEdit ? `<div class="card"><h2>Recently deleted (kept 30 days)</h2><p class="mut">Deleted deals, tasks and lists, and merges, can be brought back. Contacts erased on a privacy request can never be restored.</p>
+          ${(db.trash || []).map((t) => `<div class="line"><span><span class="pill">${kinds[t.kind] || t.kind}</span> ${esc(t.label)}<div class="mut">by ${esc(person(t.by))} · ${when(t.at)}</div></span><span>${btn("Undo", "undo", t.id, "btn sm")}</span></div>`).join("") || '<p class="mut">Nothing deleted recently.</p>'}</div>` : ""}
+        ${admin ? `<div class="card"><h2>Backups</h2><p class="mut">A full copy of the database is made to your Google Drive every night. The 10 newest are kept; older copies are emptied so old personal data does not linger. To restore, open a backup and copy its data back, or ask for help.</p>
+          <div class="bar">${btn("Back up now", "backupNow")}</div>
+          ${(db.backups || []).map((b) => `<div class="line"><span>${b.url ? `<a href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.name)}</a>` : esc(b.name)}</span><span class="mut">${b.status === "ok" ? "kept" : b.status === "expired" ? "emptied" : "failed"} · ${when(b.at)}</span></div>`).join("") || '<p class="mut">No backup yet. The first one runs tonight.</p>'}</div>` : ""}`;
     },
     gmail: () => (ownMail()
       ? `<div class="card"><span class="pill ${CRM.gmail.valid() ? "good" : "no"}">${CRM.gmail.valid() ? "Connected" : "Not connected"}</span><h3>${esc(me.email)}</h3><p>Your emails are sent from <b>your own Gmail</b>, never from anyone else's. Press Connect, sign in to Google with this address and allow the CRM to send email. Replies come straight to your inbox.</p><p class="mut">The CRM can only send email on your behalf. It cannot read your inbox. The connection lasts until you close this tab or sign out.</p>
@@ -370,14 +389,15 @@
           <td>${btn("Save", "agentSave", j.job, "btn sm")} ${btn("Run now", "agentRunJob", j.job, "ghost sm")}</td></tr>`).join("")}</tbody></table></div></div>` : "";
       return `<div class="card highlight"><h2>Your agent</h2><p class="mut">It works in the background every hour: it finds leads without an owner, deals that went quiet or past their date, duplicates, and emails you a daily briefing and a weekly report. It never emails customers or deletes anything on its own.</p>
         ${admin ? `<div class="bar">${btn("Full autopilot", "agentFull")}${btn("Run all jobs now", "agentRunAll", "", "ghost")}</div><span class="mut">Full autopilot turns every job on, lets the safe ones act by themselves, and keeps duplicate merges and customer emails for your approval.</span>` : ""}</div>
+        ${ag.speed ? `<div class="card"><h2>Speed to lead</h2><p>${ag.speed.median_hours === null ? "No website lead has been contacted yet in the last 30 days." : `Website leads get their first contact after a median of <b>${ag.speed.median_hours} hours</b> (${ag.speed.answered} contacted in the last 30 days).`} ${ag.speed.waiting ? `<b>${ag.speed.waiting}</b> still waiting for a first contact.` : "Nobody is waiting."}</p></div>` : ""}
         ${inbox}${jobs}${past.length ? `<div class="card"><h2>What the agent did</h2>${past.map(done).join("")}</div>` : ""}`;
     },
     automations: () => {
-      const names = { lead_added: "A new lead is added", added_to_list: "A contact is added to a list", deal_created: "A deal is created", deal_stage: "A deal changes stage" };
+      const names = { lead_added: "A new lead is added", added_to_list: "A contact is added to a list", deal_created: "A deal is created", deal_stage: "A deal changes stage", form_submitted: "A website form is submitted" };
       const who = (v) => (v === "admins" ? "all admins" : v === "owner" ? "the owner" : person(v));
-      const describe = (a) => (a.type === "add_to_list" ? `Add to the list "${esc(db.lists.find((l) => l.id === a.list_id)?.name || "(deleted list)")}"` : a.type === "notify" ? `Email ${esc(who(a.to))}` : a.type === "create_task" ? `Create task "${esc(a.title)}" for ${esc(who(a.assignee))}${Number(a.days) ? `, due in ${a.days} day(s)` : ""}` : `Set status to ${esc(a.status)}`);
+      const describe = (a) => (a.type === "add_to_list" ? `Add to the list "${esc(db.lists.find((l) => l.id === a.list_id)?.name || "(deleted list)")}"` : a.type === "notify" ? `Email ${esc(who(a.to))}` : a.type === "email_contact" ? `Email the person: "${esc(a.subject)}"` : a.type === "create_task" ? `Create task "${esc(a.title)}" for ${esc(who(a.assignee))}${Number(a.days) ? `, due in ${a.days} day(s)` : ""}` : `Set status to ${esc(a.status)}`);
       const rows = (db.workflows || []).filter((w) => found(w.name)).map((w) => `<tr><td>${btn(esc(w.name), "workflow", w.id, "link")}</td>
-        <td>${names[w.trigger]}${w.trigger === "deal_stage" && w.stage ? ` to <b>${esc(w.stage)}</b>` : ""}${w.trigger === "added_to_list" ? ` ${w.list_id ? `(${esc(db.lists.find((l) => l.id === w.list_id)?.name || "deleted list")})` : "(any list)"}` : ""}</td>
+        <td>${names[w.trigger]}${w.trigger === "deal_stage" && w.stage ? ` to <b>${esc(w.stage)}</b>` : ""}${w.trigger === "form_submitted" ? ` (${w.list_id ? esc(db.forms.find((f) => f.id === w.list_id)?.name || "deleted form") : "any form"})` : ""}${w.trigger === "added_to_list" ? ` ${w.list_id ? `(${esc(db.lists.find((l) => l.id === w.list_id)?.name || "deleted list")})` : "(any list)"}` : ""}</td>
         <td>${(w.actions || []).map((a) => `<div>${describe(a)}</div>`).join("")}</td><td>${w.runs || 0}${w.last_run ? `<div class="mut">${when(w.last_run)}</div>` : ""}</td>
         <td><span class="pill ${w.active ? "good" : "no"}">${w.active ? "On" : "Off"}</span></td><td>${btn(w.active ? "Turn off" : "Turn on", "flipWorkflow", w.id, "ghost sm")} ${btn("Delete", "delWorkflow", w.id, "ghost sm")}</td></tr>`);
       return `<div class="card highlight"><h2>Automations</h2><p class="mut">Choose what starts it and what should happen. For example: when a deal moves to Won, email the admins the amount and stage. Emails go from the CRM's Gmail. Each run is written to the Activity log.</p></div>` +
@@ -413,14 +433,16 @@
     workflow: (id) => {
       const w = (db.workflows || []).find((x) => x.id === id) || { trigger: "deal_stage", stage: "Won", active: true, actions: [{ type: "notify", to: "admins" }] };
       const act = (t) => (w.actions || []).find((a) => a.type === t);
-      const L = act("add_to_list"), N = act("notify"), T = act("create_task"), S = act("set_status");
+      const L = act("add_to_list"), N = act("notify"), T = act("create_task"), S = act("set_status"), E = act("email_contact");
       const people = [["admins", "All admins"], ["owner", "The owner of the deal or contact"], ...team().map((p) => [p.email, p.full_name])];
       popup(id ? "Edit automation" : "Create automation", `${input("Name", "name", w.name, 'required maxlength="80" placeholder="Tell admins when a deal is won"')}
         <div class="eye">When this happens</div>
-        ${select("Trigger", "trigger", [["lead_added", "A new lead is added"], ["added_to_list", "A contact is added to a list"], ["deal_created", "A deal is created"], ["deal_stage", "A deal changes stage"]], w.trigger)}
+        ${select("Trigger", "trigger", [["lead_added", "A new lead is added"], ["added_to_list", "A contact is added to a list"], ["deal_created", "A deal is created"], ["deal_stage", "A deal changes stage"], ["form_submitted", "A website form is submitted"]], w.trigger)}
         <div data-only="deal_stage">${select("Only when the deal moves to", "stage", db.stages, w.stage, "Any stage")}</div>
         <div data-only="added_to_list">${select("Only for this list", "list_id", listChoices(), w.list_id, "Any list")}</div>
+        <div data-only="form_submitted">${select("Only for this form", "form_id", db.forms.map((f) => [f.id, f.name]), w.list_id, "Any form")}</div>
         <div class="eye">Then do this</div>
+        <div class="card"><label class="check"><input type="checkbox" name="a_mail"${E ? " checked" : ""}> Send an email to the person (for example a welcome email)</label>${input("Subject", "m_subject", E?.subject || "Welcome, thank you for getting in touch", 'maxlength="200"')}<label>Message<textarea name="m_body" rows="5" maxlength="5000">${esc(E?.body || "Hi {first_name},\n\nThank you for getting in touch. We have received your message and will be in touch soon.\n\nBest regards")}</textarea></label><span class="mut">Goes to the person who triggered it. Never to people who unsubscribed, and a link to unsubscribe is added.</span></div>
         <div class="card"><label class="check"><input type="checkbox" name="a_list"${L ? " checked" : ""}> Add the contact to a list</label>${select("List", "a_list_id", listChoices(), L?.list_id, "Choose a list")}</div>
         <div class="card"><label class="check"><input type="checkbox" name="a_notify"${N ? " checked" : ""}> Send an email with the details (deal amount and stage, or lead details)</label>${select("Send it to", "n_to", people, N?.to || "admins")}${input("Extra note (optional)", "n_note", N?.note, 'maxlength="500"')}</div>
         <div class="card"><label class="check"><input type="checkbox" name="a_task"${T ? " checked" : ""}> Create a task</label>${input("Task", "t_title", T?.title || "Follow up {name}", 'maxlength="200"')}<div class="two">${input("Due in days", "t_days", T?.days ?? 2, 'type="number" min="0" max="365"')}${select("Assign to", "t_who", people.filter(([v]) => v !== "admins"), T?.assignee || "owner")}</div></div>
@@ -536,13 +558,14 @@
     version++;
     keep();
   }
+  const undoMerge = (r) => r?.trash_id && ["Undo", () => act(() => api("undo", { id: r.trash_id }), "Merge undone")];
   /** Runs an action, reloads and redraws. */
-  async function act(work, done) {
+  async function act(work, done, undo) {
     try {
       const result = await work();
       await load();
       render();
-      if (done) toast(typeof done === "function" ? done(result) : done);
+      if (done) toast(typeof done === "function" ? done(result) : done, undo?.(result));
       return true;
     } catch (e) {
       toast(e.message);
@@ -573,7 +596,7 @@
     if (kind === "paste") return importMap(parse(v.text));
     if (kind === "view") { saveViews([...views(), { name: v.name, filter: { ...state.filter } }].slice(-6)); close(); return render(); }
     if (kind === "merge") {
-      if (v.remove_id && confirm("Merge these two contacts? This cannot be undone.") && await act(() => api("mergeContacts", { keep_id: id, remove_id: v.remove_id }), "Contacts merged")) close();
+      if (v.remove_id && confirm("Merge these two contacts? You can undo it for 30 days.") && await act(() => api("mergeContacts", { keep_id: id, remove_id: v.remove_id }), "Contacts merged", undoMerge)) close();
       return;
     }
     // Warn before adding someone who looks like a contact you already have.
@@ -630,6 +653,7 @@
       toast("A contact with this email already exists");
     } else if (kind === "saveWorkflow") {
       const actions = [];
+      if (v.a_mail) actions.push({ type: "email_contact", subject: v.m_subject, body: v.m_body });
       if (v.a_list) actions.push({ type: "add_to_list", list_id: v.a_list_id });
       if (v.a_notify) actions.push({ type: "notify", to: v.n_to, note: v.n_note });
       if (v.a_task) actions.push({ type: "create_task", title: v.t_title, days: Number(v.t_days) || 0, assignee: v.t_who });
@@ -638,7 +662,7 @@
       else if (v.a_list && !v.a_list_id) toast("Choose the list");
       else {
         close();
-        await later("saveWorkflow", { id, name: v.name, trigger: v.trigger, stage: v.trigger === "deal_stage" ? v.stage : "", list_id: v.trigger === "added_to_list" ? v.list_id : "", active: !!v.active, actions }, "Automation saved");
+        await later("saveWorkflow", { id, name: v.name, trigger: v.trigger, stage: v.trigger === "deal_stage" ? v.stage : "", list_id: v.trigger === "added_to_list" ? v.list_id : v.trigger === "form_submitted" ? v.form_id : "", active: !!v.active, actions }, "Automation saved");
       }
     } else if (kind === "saveForm") {
       const fields = Object.keys(fieldNames).filter((k) => v[`field_${k}`]);
@@ -708,7 +732,7 @@
     },
     keep: (ids) => {
       const [keep_id, remove_id] = ids.split("|");
-      if (confirm(`Merge ${contact(remove_id).email} into ${contact(keep_id).email}? This cannot be undone.`)) act(() => api("mergeContacts", { keep_id, remove_id }), "Contacts merged").then((ok) => ok && close());
+      if (confirm(`Merge ${contact(remove_id).email} into ${contact(keep_id).email}? You can undo it for 30 days.`)) act(() => api("mergeContacts", { keep_id, remove_id }), "Contacts merged", undoMerge).then((ok) => ok && close());
     },
     cancelMail: (id) => act(() => api("cancelScheduled", { id }), "Scheduled email cancelled"),
     csvContacts: () => download("contacts.csv", csv(["Email", "First name", "Last name", "Company", "Phone", "Status", "Owner", "Source", "Tags", "Opted out"], db.contacts.map((c) => [c.email, c.first_name, c.last_name, c.company, c.phone, c.status, c.owner, c.source, c.tags, c.do_not_email ? "yes" : ""])), "text/csv"),
@@ -752,6 +776,9 @@
     },
     agentRunJob: (job) => act(() => api("agentRun", { job }), (r) => `Done: ${r.results[job] ?? 0} item(s)`),
     agentRunAll: () => act(() => api("agentRun", {}), (r) => `Agent finished: ${Object.values(r.results).reduce((a, b) => a + b, 0)} new item(s)`),
+    undo: (id) => act(() => api("undo", { id }), "Restored"),
+    forgetDevices: () => act(() => api("forgetDevices"), "Trusted browsers removed"),
+    backupNow: () => act(() => api("backupNow"), "Backup made"),
     agentFull: async () => {
       if (!confirm("Turn on every agent job? Safe jobs will act by themselves (tasks, lead owners, briefings, reports). Duplicate merges and customer emails always wait for you.")) return;
       await act(async () => {

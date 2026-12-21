@@ -2,11 +2,17 @@
 window.CRM = (() => {
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-  const toast = (message) => {
+  // An optional action, such as ["Undo", fn], shows as a button and keeps the message up a little longer.
+  const toast = (message, action) => {
     $("toast")?.remove();
     const t = document.body.appendChild(Object.assign(document.createElement("div"), { id: "toast", textContent: message }));
     t.setAttribute("role", "status");
-    setTimeout(() => t.remove(), 4500);
+    if (action) {
+      const b = Object.assign(document.createElement("button"), { type: "button", textContent: action[0], className: "toast-act" });
+      b.addEventListener("click", () => { t.remove(); action[1](); });
+      t.append(" ", b);
+    }
+    setTimeout(() => t.remove(), action ? 9000 : 4500);
   };
   let waiting = 0;
   const busy = (n) => { waiting += n; document.documentElement.classList.toggle("busy", waiting > 0); };
