@@ -15,9 +15,15 @@ CRM.gmail = (() => {
   const utf8 = (s) => { let bin = ""; new TextEncoder().encode(s).forEach((b) => (bin += String.fromCharCode(b))); return btoa(bin); };
   const header = (s) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${utf8(s)}?=`);
   /** The message as Gmail's API wants it: base64url of the raw email. */
-  function raw(to, subject, body) {
-    const lines = [`To: ${to}`, `Subject: ${header(String(subject).replace(/[\r\n]+/g, " "))}`, "MIME-Version: 1.0", 'Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64", "",
-      utf8(String(body).replace(/\r?\n/g, "\r\n")).replace(/.{1,76}/g, "$&\r\n")];
+  function raw(to, subject, body, html) {
+    const wrap = (t) => utf8(String(t).replace(/\r?\n/g, "\r\n")).replace(/.{1,76}/g, "$&\r\n");
+    const head = [`To: ${to}`, `Subject: ${header(String(subject).replace(/[\r\n]+/g, " "))}`, "MIME-Version: 1.0"];
+    let lines;
+    if (html) { // plain text and HTML together, so the email works everywhere and can record an open
+      const b = "gomo_" + Math.random().toString(36).slice(2);
+      lines = [...head, `Content-Type: multipart/alternative; boundary="${b}"`, "", `--${b}`, 'Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", wrap(body),
+        `--${b}`, 'Content-Type: text/html; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", wrap(html), `--${b}--`];
+    } else lines = [...head, 'Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", wrap(body)];
     return btoa(lines.join("\r\n")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
   async function warm() { // get everything ready so the Google window opens at once when the person presses Send
@@ -55,7 +61,7 @@ CRM.gmail = (() => {
     for (const m of messages) {
       let res;
       try {
-        res = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", { method: "POST", headers: { Authorization: `Bearer ${state.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ raw: raw(m.to, m.subject, m.body) }) });
+        res = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", { method: "POST", headers: { Authorization: `Bearer ${state.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ raw: raw(m.to, m.subject, m.body, m.html) }) });
       } catch { return { sent, error: "Could not reach Gmail" }; }
       if (!res.ok) {
         const e = (await res.json().catch(() => ({}))).error || {};

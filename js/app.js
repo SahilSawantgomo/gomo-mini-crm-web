@@ -34,7 +34,7 @@
     settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
   };
   const menu = {
-    crm: ["CRM", { leads: "Leads", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", agent: "Agent", reports: "Reports" }],
+    crm: ["CRM", { leads: "Leads", contacts: "Contacts", companies: "Companies", deals: "Deals", lists: "Lists", tasks: "Tasks", agent: "Agent", reports: "Reports", scoring: "Lead scoring" }],
     marketing: ["Marketing", { connect: "Website connection", forms: "Website forms", email: "Send email", templates: "Templates" }],
     settings: ["Settings", admin ? { profile: "My profile", gmail: "Gmail connection", safety: "Safety & backups", users: "Users & access", automations: "Automations", activity: "Activity log" } : { profile: "My profile", gmail: "Gmail connection", safety: "Safety & backups" }],
   };
@@ -45,7 +45,8 @@
   const name = (c) => (c ? `${c.first_name} ${c.last_name}`.trim() || c.email : "");
   const contact = (id) => db.contacts.find((c) => c.id === id);
   // Lead score: a number from 0 to 100 with the reasons, worked out by the server.
-  const grade = (n) => (n >= 70 ? ["hot", "Hot"] : n >= 40 ? ["warm", "Warm"] : ["cold", "Cold"]);
+  const opened = (id) => (db.opens || []).includes(id);
+  const grade = (n) => { const c = db.score_cfg || { hot: 70, warm: 40 }; return n >= c.hot ? ["hot", "Hot"] : n >= c.warm ? ["warm", "Warm"] : ["cold", "Cold"]; };
   const scoreOf = (c) => db.scores?.[c.id];
   const scoreBadge = (c) => { const x = scoreOf(c); if (!x) return ""; const [cls, word] = grade(x[0]); return ` <span class="pill ${cls}" title="${esc(x[1])}">${word} ${x[0]}</span>`; };
   const found = (...parts) => parts.join(" ").toLowerCase().includes(state.q.toLowerCase());
@@ -213,7 +214,7 @@
     const mine = (rows) => rows.filter((r) => r.contact_id === c.id);
     const deals = mine(db.deals), tasks = mine(db.tasks);
     const kinds = { note: "Note", call: "Call", meeting: "Meeting", form: "Website form", email: "Email sent" };
-    const timeline = [...mine(db.notes), ...mine(db.emails).map((m) => ({ kind: "email", text: m.subject, at: m.sent_at }))].sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    const timeline = [...mine(db.notes), ...mine(db.emails).map((m) => ({ kind: "email", text: m.subject + (opened(m.id) ? " · opened" : ""), at: m.sent_at }))].sort((a, b) => String(b.at).localeCompare(String(a.at)));
     const at = db.statuses.indexOf(c.status);
     const fact = (label, value) => `<div><div class="eye">${label}</div><div>${value || '<span class="mut">Not set</span>'}</div></div>`;
     const actions = (canEdit ? btn("Edit", "edit", c.id, "ghost") + btn(c.status === "Lead" ? "Convert to deal" : "New deal", c.status === "Lead" ? "convert" : "dealFor", c.id) + btn("Add task", "taskFor", c.id, "ghost") : "")
@@ -347,6 +348,22 @@
         ${block("Next tasks", due.slice(0, 5).map((t) => line(esc(t.title), esc(t.due || "no date"))), "No open tasks.")}
         ${block("Newest contacts", db.contacts.slice(-5).reverse().map((c) => line(btn(esc(name(c)), "open", c.id, "link"), esc(c.company))), "No contacts yet. Import a sheet to begin.")}
         ${block("Recent emails", db.emails.slice(0, 5).map((m) => line(esc(m.subject), esc(name(contact(m.contact_id))))), "Nothing sent yet.")}</div>`;
+    },
+    scoring: () => {
+      const rules = db.score_rules || [], cfg = db.score_cfg || {}, st = db.open_stats || { sent: 0, opened: 0 };
+      const ro = admin ? "" : " disabled";
+      const byKey = Object.fromEntries(rules.map((r) => [r.key, r]));
+      const groups = [...new Set(rules.filter((r) => r.group).map((r) => r.group))];
+      const row = (r) => `<div class="line"><span style="flex:1"><label style="display:flex;gap:10px;align-items:center"><input type="checkbox" data-r="${r.key}" data-f="on"${r.on ? " checked" : ""}${ro}> ${esc(r.label)}</label>${r.key === "region" ? `<input data-r="${r.key}" data-f="param" value="${esc(r.param)}" placeholder="+46,+47,+45" aria-label="Country codes" style="margin-top:6px;max-width:320px"${ro}>` : ""}</span>
+        <input type="number" min="-100" max="100" data-r="${r.key}" data-f="points" value="${r.points}" aria-label="Points" style="width:90px"${ro}></div>`;
+      const soon = [["Clicked a link in an email", "Needs a link-tracking address of your own domain."], ["Visited the website", "Needs a small tracking script on the website."], ["Replied to an email", "Needs permission to read Gmail replies."]];
+      return `<div class="card highlight"><h2>How the score works</h2><p>Every contact gets a score from 0 to 100. Switch a rule on or off and choose its points. The reasons show when you hover over the score. ${admin ? "" : "Only an admin can change these."}</p>
+        <div class="bar"><label>Hot from <input type="number" min="1" max="100" id="hotAt" value="${cfg.hot}" style="width:80px"${ro}></label><label>Warm from <input type="number" min="1" max="99" id="warmAt" value="${cfg.warm}" style="width:80px"${ro}></label></div></div>
+        ${groups.map((g) => `<div class="card"><h3>${g}</h3>${rules.filter((r) => r.group === g).map(row).join("")}</div>`).join("")}
+        <div class="card"><h3>Email tracking</h3><label style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="trackOn"${cfg.track_opens ? " checked" : ""}${ro}> Record when an email is opened (the email says so in its footer)</label>
+          <p class="mut">Last 30 days: ${st.sent} sent from the CRM, ${st.opened} opened (${st.sent ? Math.round((100 * st.opened) / st.sent) : 0}%). Apple Mail and some privacy tools open emails for the reader, so an open is a hint, not a promise. Emails you type directly in Gmail are not tracked.</p></div>
+        ${admin ? `<div class="bar">${btn("Save scoring", "saveScoring")}${btn("Back to defaults", "resetScoring", "", "ghost")}</div>` : ""}
+        <div class="card"><h3>Not available yet</h3>${soon.map(([a, b]) => `<div class="line"><span>${a}</span><span class="mut">${b}</span></div>`).join("")}</div>`;
     },
     safety: () => {
       const kinds = { deal: "Deal", task: "Task", list: "List", merge: "Merge" };
@@ -581,8 +598,8 @@
     const plan = await api("prepareSend", { list_id, contact_id, subject, body, test });
     if (!plan.messages.length) throw new Error("Nobody to email");
     const r = await CRM.gmail.send(plan.messages);
-    const ids = r.sent.filter(Boolean);
-    if (ids.length || (test && r.sent.length)) await api("recordSent", { contact_ids: ids, subject, test: !!test });
+    const ids = r.sent.filter(Boolean), eids = Object.fromEntries(plan.messages.filter((m) => m.email_id).map((m) => [m.contact_id, m.email_id]));
+    if (ids.length || (test && r.sent.length)) await api("recordSent", { contact_ids: ids, ids: eids, subject, test: !!test });
     if (r.error) throw new Error(r.sent.length ? `Sent ${r.sent.length}, then stopped: ${r.error}` : r.error);
     return { sent: r.sent.length, left: plan.left, skipped: plan.skipped };
   }
@@ -779,6 +796,18 @@
     undo: (id) => act(() => api("undo", { id }), "Restored"),
     forgetDevices: () => act(() => api("forgetDevices"), "Trusted browsers removed"),
     backupNow: () => act(() => api("backupNow"), "Backup made"),
+    saveScoring: () => {
+      const rules = db.score_rules.map((r) => {
+        const q = (f) => document.querySelector(`[data-r="${r.key}"][data-f="${f}"]`);
+        const out = { key: r.key, points: Number(q("points")?.value ?? r.points), on: q("on") ? q("on").checked : r.on, param: q("param") ? q("param").value : r.param };
+        if (r.key === "hot_at") out.points = Number($("hotAt").value);
+        if (r.key === "warm_at") out.points = Number($("warmAt").value);
+        if (r.key === "track_opens") out.on = $("trackOn").checked;
+        return out;
+      });
+      return act(() => api("saveScoreRules", { rules }), "Scoring saved");
+    },
+    resetScoring: () => { if (confirm("Go back to the default scoring?")) act(() => api("saveScoreRules", { reset: true }), "Defaults restored"); },
     agentFull: async () => {
       if (!confirm("Turn on every agent job? Safe jobs will act by themselves (tasks, lead owners, briefings, reports). Duplicate merges and customer emails always wait for you.")) return;
       await act(async () => {
