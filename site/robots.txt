@@ -1,1 +1,3 @@
 User-agent: *
+Allow: /
+Sitemap: https://sahilsawantgomo.github.io/gomo-mini-crm-web/site/sitemap.xml
