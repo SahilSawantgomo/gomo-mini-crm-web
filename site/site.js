@@ -28,10 +28,10 @@
     if (!window.CRM) { msg.className = "msg err"; msg.textContent = "The form could not load. Refresh the page and try again."; return; }
     b.disabled = true; f.classList.add("busy"); $(".bt", b).textContent = "Sending";
     try {
-      await CRM.api("requestAccess", { full_name: name.value.trim(), email: mail.value.trim() });
+      await CRM.api("requestAccess", { full_name: name.value.trim(), email: mail.value.trim(), kind: f.dataset.form });
       f.reset(); msg.className = "msg ok";
-      msg.textContent = f.dataset.form === "signup" ? "Request received. We will email you when your workspace is ready." : "Thanks. We will be in touch soon.";
+      msg.textContent = f.dataset.form === "signup" ? "Request received. Check your inbox for a confirmation. We will email you again when you are approved." : "Thanks. We will be in touch soon.";
     } catch (err) { msg.className = "msg err"; msg.textContent = (err && err.message) || "Something went wrong. Try again in a minute."; }
-    b.disabled = false; f.classList.remove("busy"); $(".bt", b).textContent = f.dataset.form === "contact" ? "Send" : "Create my free workspace";
+    b.disabled = false; f.classList.remove("busy"); $(".bt", b).textContent = f.dataset.form === "contact" ? "Send" : "Request my free workspace";
   }));
 })();
