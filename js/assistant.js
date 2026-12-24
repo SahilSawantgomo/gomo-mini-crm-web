@@ -22,9 +22,7 @@ window.CRMAssistant = (app) => {
 
   const say = (text, mine = false, buttons = []) => {
     const m = log.appendChild(Object.assign(document.createElement("div"), { className: "msg" + (mine ? " me" : ""), textContent: text }));
-    if (!mine && spokeLast && "speechSynthesis" in window && text.length < 260) {
-      try { speechSynthesis.cancel(); speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(text.replace(/\n/g, ". ")), { lang: navigator.language || "en-US" })); } catch (e) { /* no voice available */ }
-    }
+    if (!mine && text !== "Thinking…") speak(text + (buttons.some((b) => /^yes/i.test(b[0])) ? ". Tap Yes on the screen to confirm, or Cancel." : ""));
     if (buttons.length) {
       const row = log.appendChild(Object.assign(document.createElement("div"), { className: "chips" }));
       buttons.forEach(([label, run]) => {
@@ -451,41 +449,132 @@ window.CRMAssistant = (app) => {
     if (text) ask(text);
   });
 
-  // Voice: press the microphone, say what you want, and it is sent when you stop talking.
+  // ---------- Voice ----------
+  // Free, built into the browser: speech recognition to listen, speech synthesis to talk. Nothing is recorded by this CRM.
+  // Changes to records still need a tap on "Yes", because speech can be misheard.
   const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const mic = $("botMic");
-  if (!Rec) mic.hidden = true;
+  const canSpeak = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
+  const mic = $("botMic"), talkBtn = $("botTalk"), setBtn = $("botVoice"), input = $("botText");
+  const PH = "Type or speak, e.g. move Kestrel deal to Won";
+  let prefs = { voice: "", rate: 1, always: false };
+  try { Object.assign(prefs, JSON.parse(localStorage.getItem("crm_voice") || "{}")); } catch (e) { /* storage blocked */ }
+  const savePrefs = () => { try { localStorage.setItem("crm_voice", JSON.stringify(prefs)); } catch (e) { /* storage blocked */ } };
+  let mute = false, talking = false, rec = null, busy = 0, queued = 0, empties = 0, voices = [];
+  const lang = () => navigator.language || "en-US";
+  const loadVoices = () => { try { voices = speechSynthesis.getVoices() || []; } catch (e) { voices = []; } };
+  if (canSpeak) { loadVoices(); speechSynthesis.addEventListener && speechSynthesis.addEventListener("voiceschanged", loadVoices); }
+  // Prefers neural and "Natural" voices (Edge, Chrome, Apple), in the person's language.
+  const score = (v) => {
+    const n = `${v.name} ${v.voiceURI}`;
+    let sc = 0;
+    if (/natural|neural/i.test(n)) sc += 60;
+    if (/online/i.test(n)) sc += 20;
+    if (/premium|enhanced|siri/i.test(n)) sc += 40;
+    if (/microsoft (aria|jenny|guy|sonia|ryan|libby|davis|emma|andrew|brian|ava)/i.test(n)) sc += 25;
+    if (/google/i.test(n)) sc += 15;
+    if (/samantha|ava|serena|daniel|karen|moira/i.test(n)) sc += 10;
+    if (/espeak|compact|novelty|zarvox|bad news|bells|boing|cellos|good news|jester|organ|trinoids|whisper|wobble/i.test(n)) sc -= 80;
+    if (v.lang && v.lang.toLowerCase() === lang().toLowerCase()) sc += 8;
+    return sc;
+  };
+  const mine = () => { const pre = lang().slice(0, 2).toLowerCase(); return voices.filter((v) => String(v.lang).toLowerCase().startsWith(pre)); };
+  const pick = () => {
+    const list = mine();
+    return list.find((v) => v.name === prefs.voice) || [...list].sort((a, b) => score(b) - score(a))[0] || null;
+  };
+  const status = (t) => { input.placeholder = t || PH; };
+  const resume = () => { if (talking && !busy && !queued && !rec) setTimeout(() => talking && !busy && !queued && !rec && listen(), 250); };
+  const stopSpeaking = () => { queued = 0; try { speechSynthesis.cancel(); } catch (e) { /* none */ } };
+  const speak = (text) => {
+    if (mute || !canSpeak || !(talking || spokeLast || prefs.always)) return;
+    let t = String(text).replace(/\n+/g, ". ").replace(/[…]+/g, ".").replace(/\s+/g, " ").trim();
+    if (!t) return;
+    if (t.length > 420) { const cut = t.slice(0, 420); t = (cut.replace(/[^.!?]*$/, "") || cut) + " The rest is on screen."; }
+    const v = pick();
+    (t.match(/[^.!?]+[.!?]*/g) || [t]).forEach((chunk) => {
+      const u = new SpeechSynthesisUtterance(chunk.trim());
+      if (v) { u.voice = v; u.lang = v.lang; } else u.lang = lang();
+      u.rate = Number(prefs.rate) || 1;
+      queued++;
+      const fin = () => { queued = Math.max(0, queued - 1); if (!queued) { status(talking ? "Listening…" : ""); resume(); } };
+      u.onstart = () => status("Speaking… tap 🗣 to interrupt");
+      u.onend = fin; u.onerror = fin;
+      try { speechSynthesis.speak(u); } catch (e) { fin(); }
+    });
+  };
+  const STOPWORDS = /^(stop|stop talking|stop listening|that'?s all|goodbye|bye|end conversation)$/i;
+  const endTalk = (why) => {
+    talking = false; stopSpeaking();
+    if (rec) { try { rec.abort(); } catch (e) { /* idle */ } }
+    talkBtn && talkBtn.classList.remove("on"); mic.classList.remove("on"); status("");
+    if (why) say(why);
+  };
+  function listen() {
+    if (!Rec) return;
+    stopSpeaking();
+    rec = new Rec();
+    rec.lang = lang(); rec.interimResults = true; rec.maxAlternatives = 1;
+    let finalText = "", failed = false;
+    mic.classList.add("on"); status("Listening…");
+    rec.onresult = (ev) => {
+      const t = Array.from(ev.results).map((r) => r[0].transcript).join(" ");
+      input.value = t;
+      if (ev.results[ev.results.length - 1].isFinal) finalText = t;
+    };
+    rec.onerror = (ev) => {
+      failed = true;
+      if (ev.error === "not-allowed" || ev.error === "service-not-allowed") { endTalk("The microphone is blocked. Allow it in the address bar of your browser, then try again."); }
+      else if (ev.error === "network") endTalk("The browser's speech service could not be reached. Check your internet connection and try again, or type instead.");
+      else if (ev.error !== "no-speech" && ev.error !== "aborted") say("I could not hear that. Please try again.");
+    };
+    rec.onend = () => {
+      rec = null; mic.classList.remove("on"); status("");
+      const text = (finalText || input.value).trim();
+      input.value = "";
+      if (text) {
+        empties = 0; spokeLast = true;
+        if (talking && STOPWORDS.test(text.replace(/[.!?]+$/, ""))) return endTalk("Voice conversation ended.");
+        status("Thinking…");
+        busy++;
+        Promise.resolve(ask(text)).finally(() => { busy--; status(talking && !queued ? "Listening…" : ""); resume(); });
+      } else if (talking && !failed) {
+        if (++empties >= 3) endTalk("I stopped listening because I heard nothing. Tap 🗣 to start again.");
+        else resume();
+      }
+    };
+    try { rec.start(); } catch (err) { rec = null; mic.classList.remove("on"); }
+  }
+  if (!Rec) { mic.hidden = true; if (talkBtn) talkBtn.hidden = true; }
   else {
-    let rec = null;
-    mic.addEventListener("click", (e) => {
+    mic.addEventListener("click", (e) => { e.preventDefault(); if (rec) { rec.stop(); return; } listen(); });
+    talkBtn.addEventListener("click", (e) => {
       e.preventDefault();
-      if (rec) { rec.stop(); return; }
-      rec = new Rec();
-      rec.lang = navigator.language || "en-US";
-      rec.interimResults = true;
-      rec.maxAlternatives = 1;
-      let finalText = "";
-      mic.classList.add("on");
-      $("botText").placeholder = "Listening…";
-      rec.onresult = (ev) => {
-        const t = Array.from(ev.results).map((r) => r[0].transcript).join(" ");
-        $("botText").value = t;
-        if (ev.results[ev.results.length - 1].isFinal) finalText = t;
-      };
-      rec.onerror = (ev) => {
-        if (ev.error === "not-allowed" || ev.error === "service-not-allowed") say("The microphone is blocked. Allow it in the address bar of your browser, then try again.");
-        else if (ev.error !== "no-speech" && ev.error !== "aborted") say("I could not hear that. Please try again.");
-      };
-      rec.onend = () => {
-        rec = null;
-        mic.classList.remove("on");
-        $("botText").placeholder = "Type or speak, e.g. move Kestrel deal to Won";
-        const text = (finalText || $("botText").value).trim();
-        if (text) { $("botText").value = ""; spokeLast = true; ask(text); }
-      };
-      try { rec.start(); } catch (err) { rec = null; mic.classList.remove("on"); }
+      if (talking) return endTalk("Voice conversation ended.");
+      talking = true; empties = 0; talkBtn.classList.add("on");
+      let first = false;
+      try { first = !localStorage.getItem("crm_voice_note"); localStorage.setItem("crm_voice_note", "1"); } catch (err) { first = false; }
+      if (first) { mute = true; say("Voice conversation is on. Your browser's speech service turns your voice into text (Chrome and Edge send the audio to Google or Microsoft for this). This CRM does not record or store audio. Say \"stop\" any time to end it. Anything that changes a record still needs a tap on Yes."); mute = false; }
+      if (!queued) listen();
     });
   }
+  if (!canSpeak && setBtn) setBtn.hidden = true;
+  else if (setBtn) setBtn.addEventListener("click", (e) => {
+    e.preventDefault(); loadVoices();
+    const card = log.appendChild(document.createElement("div"));
+    card.className = "msg voicecard";
+    const list = mine(), best = pick();
+    const opts = list.map((v) => `<option value="${esc(v.name)}"${best && v.name === best.name ? " selected" : ""}>${esc(v.name)}${/natural|neural/i.test(v.name) ? " ★" : ""}</option>`).join("");
+    card.innerHTML = `<b>Voice settings</b><label>Voice<select data-v="voice">${opts || "<option value=''>No voices found for your language</option>"}</select></label><label>Speed<input type="range" data-v="rate" min="0.8" max="1.3" step="0.05" value="${Number(prefs.rate) || 1}"></label><label class="inl"><input type="checkbox" data-v="always"${prefs.always ? " checked" : ""}> Read replies aloud even when I type</label><button type="button" class="ghost" data-v="test">Test voice</button><small>★ marks natural-sounding voices. In Microsoft Edge the "Natural" voices sound the most human.</small>`;
+    card.addEventListener("change", (ev) => {
+      const k = ev.target.dataset.v;
+      if (k === "voice") prefs.voice = ev.target.value;
+      if (k === "rate") prefs.rate = Number(ev.target.value);
+      if (k === "always") prefs.always = ev.target.checked;
+      savePrefs();
+    });
+    card.querySelector("[data-v=test]").addEventListener("click", () => { stopSpeaking(); const was = prefs.always; prefs.always = true; speak("Hi, I am your CRM assistant. This is how I sound."); prefs.always = was; });
+    log.scrollTop = log.scrollHeight;
+  });
   app.resetAssistant = () => { reset(); show(false); };
   app.greet = () => show(true);
 };
